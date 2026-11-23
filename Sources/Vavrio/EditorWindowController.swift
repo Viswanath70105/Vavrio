@@ -35,6 +35,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private var statusLabel: NSTextField?
     private var transitionActive = false
     private(set) var navigationPalette: NavigationPalette?
+    private static let supportedMarkdownExtensions: Set<String> = ["md", "markdown"]
+    private var pendingExternalURLs: [URL] = []
     private var scanWorker: Task<WorkspaceFileScan, Never>?
     private var scanToken: UUID?
     private let scanFiles: @Sendable (URL) -> WorkspaceFileScan
@@ -233,8 +235,38 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         guard canStartOperation, browser.rootURL != nil else { return }
         browser.refresh()
     }
+    @discardableResult
+    func openExternalURLs(_ urls: [URL]) -> Bool {
+        var accepted = false
+        for raw in urls where raw.isFileURL {
+            guard Self.supportedMarkdownExtensions.contains(raw.pathExtension.lowercased()) else { continue }
+            let standardized = raw.standardizedFileURL
+            if !pendingExternalURLs.contains(standardized) {
+                pendingExternalURLs.append(standardized)
+            }
+            accepted = true
+        }
+        if !accepted, !urls.isEmpty {
+            lastReadStatus = "Vavrio currently opens Markdown (.md, .markdown) files."
+            updateUI()
+            return false
+        }
+        drainPendingExternalURLs()
+        return accepted
+    }
+    private func drainPendingExternalURLs() {
+        while canStartOperation, !pendingExternalURLs.isEmpty {
+            let next = pendingExternalURLs.removeFirst()
+            if let existing = documents.first(where: { $0.url == next }) {
+                select(existing)
+                continue
+            }
+            openURL(next)
+            return
+        }
+    }
     func openURL(_ url: URL) {
-        guard !transitionActive, url.pathExtension.lowercased() == "md" else { return }
+        guard !transitionActive, Self.supportedMarkdownExtensions.contains(url.pathExtension.lowercased()) else { return }
         let url = url.standardizedFileURL
         if let existing = documents.first(where: { $0.url == url }) {
             select(existing); return
@@ -254,7 +286,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
                            previous: EditorDocument? = nil) {
         lastReadStatus = nil
         updateUI()
-        guard let url = document.url else { operation = nil; updateUI(); return }
+        guard let url = document.url else { operation = nil; updateUI(); drainPendingExternalURLs(); return }
         Task {
             let outcome = await document.session.open(url, kind: kind,
                                                        timeout: readTimeout, read: read)
@@ -275,6 +307,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             }
             operation = nil
             updateUI()
+            drainPendingExternalURLs()
         }
     }
     @objc func reloadDocument(_ sender: Any?) {

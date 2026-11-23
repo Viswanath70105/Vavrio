@@ -3,12 +3,52 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let editor = EditorWindowController()
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleOpenDocuments(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEOpenDocuments)
+        )
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
         editor.showWindow(nil)
         NSApplication.shared.activate()
     }
+    @objc private func handleOpenDocuments(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
+        guard let direct = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return }
+        var urls: [URL] = []
+        if direct.numberOfItems > 0 {
+            for index in 1...direct.numberOfItems {
+                if let url = direct.atIndex(index)?.fileURLValue { urls.append(url) }
+            }
+        } else if let url = direct.fileURLValue {
+            urls.append(url)
+        }
+        guard !urls.isEmpty else { return }
+        editor.openExternalURLs(urls)
+        editor.showWindow(nil)
+        NSApplication.shared.activate()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        editor.openExternalURLs(urls)
+        editor.showWindow(nil)
+        sender.activate()
+    }
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        let accepted = editor.openExternalURLs(filenames.map { URL(fileURLWithPath: $0) })
+        editor.showWindow(nil)
+        sender.activate()
+        sender.reply(toOpenOrPrint: accepted ? .success : .failure)
+    }
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
+        let accepted = editor.openExternalURLs([URL(fileURLWithPath: filename)])
+        editor.showWindow(nil)
+        sender.activate()
+        return accepted
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         editor.requestApplicationTermination { sender.reply(toApplicationShouldTerminate: $0) }
     }

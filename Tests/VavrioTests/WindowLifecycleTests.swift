@@ -96,4 +96,23 @@ struct WindowLifecycleTests {
         if let save { #expect(!app.editor.validateMenuItem(save)) }
         #expect(file?.items.first { $0.keyEquivalent == "w" }?.target === app.editor)
     }
+    @Test func externalFinderOpenHandlesMultipleMarkdownFilesAndIgnoresOthers() async throws {
+        try await fixture { (root: URL) async throws -> Void in
+            let a = root.appendingPathComponent("a.md")
+            let b = root.appendingPathComponent("b.md")
+            let other = root.appendingPathComponent("notes.txt")
+            try Data("plain".utf8).write(to: other)
+            let delegate = AppDelegate()
+            defer { delegate.editor.window?.orderOut(nil) }
+            delegate.application(NSApplication.shared, open: [a, other, b, a])
+            while delegate.editor.busy || delegate.editor.documents.count < 2 {
+                await Task.yield()
+            }
+            #expect(delegate.editor.documents.map(\.displayName) == ["a.md", "b.md"])
+            #expect(delegate.editor.active?.url == b.standardizedFileURL)
+            #expect(delegate.application(NSApplication.shared, openFile: a.path))
+            #expect(delegate.editor.active?.url == a.standardizedFileURL)
+            #expect(!delegate.application(NSApplication.shared, openFile: other.path))
+        }
+    }
 }
