@@ -23,6 +23,14 @@ Create or open Markdown files in tabs, edit independently, and read common Markd
 - Vavrio → Writing Settings… (⌘,) previews the installed prose font, text size, writing width and line spacing. Apply saves these settings locally. Restore Defaults changes the preview until you apply it. Missing fonts fall back to the system font. Full-width Source stays monospaced, and the reader keeps separate styles for tables and code.
 - Toggle the sidebar with ⌥⌘S. The status bar shows whitespace-delimited source words (including standalone Markdown markers), estimated reading time at 200 words per minute, cursor line and UTF-16 column, and line ending. Counts above 8 KiB refresh after a 120 ms typing pause on a background worker. During that pause the previous count can remain visible.
 
+### Focus controls
+
+These three View menu commands are independent, available in the Command Palette and reset on launch.
+
+- Distraction-Free Mode (⇧⌘D) temporarily switches to Source and hides the sidebar, tabs, toolbar and ordinary status bar. The status bar reappears for file operations, read errors, unavailable saves and recovery information. Press ⇧⌘D again or Escape in the editor to restore the previous workspace. Choosing Split or Reader also leaves this mode.
+- Paragraph Focus (⌥⌘P) dims the source around the current paragraph or selection. Wrapped lines stay together. Each source paragraph ends at a paragraph separator, including a newline.
+- Typewriter Scrolling (⌥⌘T) adds vertical space so the insertion line can stay near the center of the source pane, including at the beginning and end. Manual scrolling remains available until you move the caret or edit.
+
 ### Markdown editing
 
 - Use Format or the Command Palette for bold (⌘B), italic (⌘I), inline code (⌥⌘C), strikethrough (⇧⌘X) and links (⌘K). Wrap a single-line selection or insert paired markers at the caret. Select a label to fill in its link destination, or select an HTTP(S) URL to fill in its label.

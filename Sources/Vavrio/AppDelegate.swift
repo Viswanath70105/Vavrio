@@ -138,6 +138,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cycleMode.keyEquivalentModifierMask = [.command, .shift]
         cycleMode.target = editor
         viewMenu.addItem(.separator())
+        for (title, key, flags, action) in [
+            ("Distraction-Free Mode", "d", NSEvent.ModifierFlags([.command, .shift]), #selector(EditorWindowController.toggleDistractionFree(_:))),
+            ("Paragraph Focus", "p", [.command, .option], #selector(EditorWindowController.toggleParagraphFocus(_:))),
+            ("Typewriter Scrolling", "t", [.command, .option], #selector(EditorWindowController.toggleTypewriter(_:)))
+        ] {
+            let item = viewMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = flags
+            item.target = editor
+        }
+        viewMenu.addItem(.separator())
         let syncScroll = viewMenu.addItem(withTitle: "Sync Scroll", action: #selector(EditorWindowController.toggleSyncScroll(_:)), keyEquivalent: "")
         syncScroll.target = editor
         viewItem.submenu = viewMenu; menuBar.addItem(viewItem)

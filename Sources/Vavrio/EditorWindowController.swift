@@ -25,6 +25,25 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private let documentSplit = NSSplitView()
     private(set) var viewMode: ViewMode = .source
     private(set) var sidebarVisible = true
+    private struct WorkspaceLayout {
+        let sidebarWidth: CGFloat?
+        let toolbarVisible: Bool
+        let mode: ViewMode
+        let sourceWidth: CGFloat
+    }
+    private var previousLayout: WorkspaceLayout?
+    var distractionFree: Bool { previousLayout != nil }
+    private(set) var paragraphFocus = false
+    private(set) var typewriterScrolling = false
+    private let statusBar = NSView()
+    private let statusTopDivider = NSBox()
+    private var belowTabs: NSLayoutConstraint!
+    private var aboveStatus: NSLayoutConstraint!
+    private var fullTop: NSLayoutConstraint!
+    private var fullBottom: NSLayoutConstraint!
+    var statusVisible: Bool { !statusBar.isHidden }
+    var tabsVisible: Bool { !tabBar.isHidden }
+
     private let preferenceStore: UserDefaults?
     private(set) var preferences: WritingPreferences
     var writingLayout: Bool { preferences.centered }
@@ -209,9 +228,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         }
         editorHost.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
 
-        let statusTopDivider = NSBox()
         statusTopDivider.boxType = .separator
-        let statusBar = NSView()
         let status = NSTextField(labelWithString: session.status)
         status.font = .systemFont(ofSize: 11.5)
         status.textColor = .secondaryLabelColor
@@ -253,14 +270,18 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             view.translatesAutoresizingMaskIntoConstraints = false
             rightPane.addSubview(view)
         }
+        belowTabs = documentSplit.topAnchor.constraint(equalTo: tabBar.bottomAnchor)
+        aboveStatus = documentSplit.bottomAnchor.constraint(equalTo: statusTopDivider.topAnchor)
+        fullTop = documentSplit.topAnchor.constraint(equalTo: rightPane.topAnchor)
+        fullBottom = documentSplit.bottomAnchor.constraint(equalTo: rightPane.bottomAnchor)
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: rightPane.topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
             tabBar.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
-            documentSplit.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            belowTabs,
             documentSplit.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
             documentSplit.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
-            documentSplit.bottomAnchor.constraint(equalTo: statusTopDivider.topAnchor),
+            aboveStatus,
             statusTopDivider.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
             statusTopDivider.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
             statusTopDivider.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
@@ -415,8 +436,75 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         }
     }
 
+    @objc func toggleDistractionFree(_ sender: Any?) {
+        guard !transitionActive, let window, let active, !active.textView.hasMarkedText() else { return }
+        if distractionFree { restoreWorkspace(); return }
+        guard canStartOperation, session.canEdit else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let anchor = active.textView.topVisibleCharacter()
+        previousLayout = WorkspaceLayout(sidebarWidth: sidebarVisible ? sidebarContainer.frame.width : nil,
+                                         toolbarVisible: window.toolbar?.isVisible == true,
+                                         mode: viewMode, sourceWidth: editorHost.frame.width)
+        window.toolbar?.isVisible = false
+        sidebarVisible = false
+        sidebarContainer.isHidden = true
+        tabBar.isHidden = true
+        belowTabs.isActive = false
+        fullTop.isActive = true
+        workspaceSplit.adjustSubviews()
+        applyViewMode(.source)
+        window.contentView?.layoutSubtreeIfNeeded()
+        active.textView.restoreTopCharacter(anchor)
+        active.textView.selectionMoved()
+    }
+
+    private func restoreWorkspace() {
+        guard let previous = previousLayout else { return }
+        let anchor = active?.textView.topVisibleCharacter()
+        previousLayout = nil
+        window?.toolbar?.isVisible = previous.toolbarVisible
+        sidebarVisible = previous.sidebarWidth != nil
+        sidebarContainer.isHidden = !sidebarVisible
+        tabBar.isHidden = false
+        fullTop.isActive = false
+        belowTabs.isActive = true
+        workspaceSplit.adjustSubviews()
+        if let width = previous.sidebarWidth { workspaceSplit.setPosition(width, ofDividerAt: 0) }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        applyViewMode(previous.mode)
+        if previous.mode == .split {
+            documentSplit.setPosition(min(previous.sourceWidth, documentSplit.bounds.width - 150), ofDividerAt: 0)
+        }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        if let anchor { active?.textView.restoreTopCharacter(anchor) }
+        active?.textView.selectionMoved()
+    }
+
+    private func updateStatusVisibility() {
+        // Read cancellation, save uncertainty and recovery details must stay reachable.
+        let hidden = distractionFree && !busy && !session.uncertainSave && session.recoveryDirectory == nil
+            && lastReadStatus == nil && (session.isUntitled || session.file?.saveEligibility.baseline != nil)
+        guard statusBar.isHidden != hidden else { return }
+        statusBar.isHidden = hidden
+        statusTopDivider.isHidden = hidden
+        (hidden ? aboveStatus : fullBottom)?.isActive = false
+        (hidden ? fullBottom : aboveStatus)?.isActive = true
+    }
+
+    @objc func toggleParagraphFocus(_ sender: Any?) {
+        guard !transitionActive, viewMode != .reader, session.canEdit else { return }
+        paragraphFocus.toggle()
+        active?.textView.setFocusOptions(paragraph: paragraphFocus, typewriter: typewriterScrolling)
+    }
+
+    @objc func toggleTypewriter(_ sender: Any?) {
+        guard !transitionActive, viewMode != .reader, session.canEdit else { return }
+        typewriterScrolling.toggle()
+        active?.textView.setFocusOptions(paragraph: paragraphFocus, typewriter: typewriterScrolling)
+    }
+
     @objc func toggleSidebar(_ sender: Any?) {
-        guard !transitionActive else { return }
+        guard !transitionActive, !distractionFree else { return }
         sidebarVisible.toggle()
         sidebarContainer.isHidden = !sidebarVisible
         workspaceSplit.adjustSubviews()
@@ -470,10 +558,12 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
               let document = documents.first(where: { $0.textView === source }) else { return }
         document.session.edit(source.string)
         document.scheduleHighlight()
+        document.textView.selectionMoved()
     }
     func textViewDidChangeSelection(_ notification: Notification) {
         guard let source = notification.object as? NSTextView, source === active?.textView else { return }
         updateWritingStats()
+        active?.textView.selectionMoved()
     }
     private var canFormat: Bool {
         guard !transitionActive, viewMode != .reader, let view = active?.textView, view.isEditable,
@@ -499,6 +589,9 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard textView === active?.textView else { return false }
         switch commandSelector {
+        case #selector(NSResponder.cancelOperation(_:)) where distractionFree && !textView.hasMarkedText() && !transitionActive:
+            restoreWorkspace()
+            return true
         case #selector(NSResponder.insertNewline(_:)): return performMarkdownEdit(.newLine)
         case #selector(NSResponder.insertTab(_:)): return performMarkdownEdit(.indent)
         case #selector(NSResponder.insertBacktab(_:)): return performMarkdownEdit(.outdent)
@@ -529,6 +622,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         viewModeControl?.isEnabled = !transitionActive
         viewModeControl?.selectedSegment = viewMode.rawValue
         saveButton?.isEnabled = session.canInvokeSave && !transitionActive && !busy
+        updateStatusVisibility()
         let isLoading = readDocument?.session.isLoading == true
         cancelButton?.isHidden = !isLoading
         cancelButton?.isEnabled = isLoading && !transitionActive
@@ -735,6 +829,14 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     }
     func setViewMode(_ mode: ViewMode) {
         guard !transitionActive else { return }
+        if distractionFree {
+            if mode == .source { return }
+            restoreWorkspace()
+        }
+        applyViewMode(mode)
+    }
+
+    private func applyViewMode(_ mode: ViewMode) {
         viewMode = mode
         editorHost.isHidden = (mode == .reader)
         reader.view.isHidden = (mode == .source)
@@ -784,6 +886,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.active?.textView.viewportChanged()
                 self?.syncReaderScrollFromActiveEditor()
             }
         }
@@ -862,11 +965,13 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         view.autoresizingMask = [.width, .height]
         editorHost.addSubview(view)
         document.apply(preferences)
+        document.textView.setFocusOptions(paragraph: paragraphFocus, typewriter: typewriterScrolling)
         attachEditorScrollObserver(for: document)
         window?.makeFirstResponder(viewMode == .reader ? reader.textView : textView)
         updateUI()
     }
     private func remove(_ document: EditorDocument, preferred: EditorDocument? = nil) {
+        if documents.count == 1 { restoreWorkspace() }
         let wasActive = active === document
         documents.removeAll { $0 === document }
         if wasActive {
@@ -1098,6 +1203,9 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             .init(title: "Insert Link", detail: "Use selected text as a label or URL", shortcut: "⌘K", action: #selector(insertMarkdownLink(_:))),
             .init(title: "Writing Settings…", detail: "Font, size, column width and line spacing", shortcut: "⌘,", action: #selector(showWritingSettings(_:))),
             .init(title: writingLayout ? "Use Full-Width Layout" : "Use Writing Layout", detail: "Toggle centered prose and full-width monospaced source", shortcut: "", action: #selector(toggleWritingLayout(_:))),
+            .init(title: distractionFree ? "Exit Distraction-Free Mode" : "Enter Distraction-Free Mode", detail: "Hide the workspace while writing", shortcut: "⇧⌘D", action: #selector(toggleDistractionFree(_:))),
+            .init(title: paragraphFocus ? "Disable Paragraph Focus" : "Enable Paragraph Focus", detail: "Dim surrounding paragraphs", shortcut: "⌥⌘P", action: #selector(toggleParagraphFocus(_:))),
+            .init(title: typewriterScrolling ? "Disable Typewriter Scrolling" : "Enable Typewriter Scrolling", detail: "Center the current source line", shortcut: "⌥⌘T", action: #selector(toggleTypewriter(_:))),
             .init(title: sidebarVisible ? "Hide Sidebar" : "Show Sidebar", detail: "Toggle the workspace file explorer", shortcut: "⌥⌘S", action: #selector(toggleSidebar(_:))),
             .init(title: readerVisible ? "Hide Markdown Reader" : "Show Markdown Reader", detail: "Toggle rendered Markdown beside the source", shortcut: "⌘\\", action: #selector(toggleReader(_:))),
             .init(title: "Cycle View Mode (Source / Split / Reader)", detail: "Switch between source, split, and reader-only layouts", shortcut: "⇧⌘R", action: #selector(cycleViewMode(_:))),
@@ -1211,7 +1319,15 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         case #selector(toggleWritingLayout(_:)):
             menuItem.state = writingLayout ? .on : .off
             return !transitionActive && active?.textView.hasMarkedText() != true
-        case #selector(toggleSidebar(_:)), #selector(toggleReader(_:)), #selector(cycleViewMode(_:)): return !transitionActive
+        case #selector(toggleDistractionFree(_:)):
+            menuItem.state = distractionFree ? .on : .off
+            return !transitionActive && (distractionFree || (!busy && session.canEdit)) && active?.textView.hasMarkedText() != true
+        case #selector(toggleParagraphFocus(_:)), #selector(toggleTypewriter(_:)):
+            let checked = menuItem.action == #selector(toggleParagraphFocus(_:)) ? paragraphFocus : typewriterScrolling
+            menuItem.state = checked ? .on : .off
+            return !transitionActive && viewMode != .reader && session.canEdit
+        case #selector(toggleSidebar(_:)): return !transitionActive && !distractionFree
+        case #selector(toggleReader(_:)), #selector(cycleViewMode(_:)): return !transitionActive
         case #selector(showSourceOnly(_:)): menuItem.state = viewMode == .source ? .on : .off; return !transitionActive
         case #selector(showSplitView(_:)): menuItem.state = viewMode == .split ? .on : .off; return !transitionActive
         case #selector(showReaderOnly(_:)): menuItem.state = viewMode == .reader ? .on : .off; return !transitionActive
