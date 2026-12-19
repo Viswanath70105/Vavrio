@@ -8,7 +8,7 @@ Create or open Markdown files in tabs, edit independently, and read common Markd
 - Quick Open: ⌘P. Search open tabs and Markdown filenames/paths under the current folder; use arrows and Return to select, Escape to cancel.
 - Command Palette: ⇧⌘P. Search workspace commands, with shortcuts and availability shown. Commands use the same save/recovery gates as menus. New queries select the highest-ranked available result; background updates preserve your selection. Return/Escape also work after clicking the result list.
 - Find: ⌘F. Open the native editor find bar; ⌘G / ⇧⌘G find next/previous.
-- Open Folder: ⇧⌘O. Expand folders and select `.md` files.
+- Open Folder: ⇧⌘O. Expand folders and select `.md` or `.markdown` files. Drag the sidebar divider to resize it. Long names shorten in the middle and hovering shows the full path. Hiding and showing the sidebar restores its width within the window.
 - Open File: ⌘O. Reopening the same path selects its existing tab.
 - New: ⌘N. Creates an editable untitled Markdown tab without writing to disk.
 - Save: ⌘S. Saves the active document explicitly; untitled documents first ask for a new destination. An empty untitled document can be saved deliberately, or closed without prompting.

@@ -41,7 +41,9 @@ final class MarkdownBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
     override init() {
         super.init()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("files"))
-        column.title = "Markdown Files"; column.width = 220
+        column.title = "Markdown Files"
+        column.minWidth = 0
+        column.resizingMask = .autoresizingMask
         outline.addTableColumn(column); outline.outlineTableColumn = column
         outline.headerView = nil
         outline.backgroundColor = .clear
@@ -51,7 +53,9 @@ final class MarkdownBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         outline.style = .sourceList
         outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         outline.allowsEmptySelection = true
-        outline.autoresizesOutlineColumn = true
+        // The only column must track the clip view, even when expanding deep folders.
+        outline.autoresizesOutlineColumn = false
+        outline.autoresizingMask = [.width]
         view.drawsBackground = false
         view.borderType = .noBorder
         view.documentView = outline; view.hasVerticalScroller = true
@@ -136,6 +140,7 @@ final class MarkdownBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         icon.contentTintColor = node.entry.isDirectory ? .systemBlue : .secondaryLabelColor
         let label = NSTextField(labelWithString: node.entry.url.lastPathComponent)
         label.lineBreakMode = .byTruncatingMiddle
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.font = .systemFont(ofSize: 13)
         cell.toolTip = node.entry.url.path
         cell.textField = label; cell.imageView = icon

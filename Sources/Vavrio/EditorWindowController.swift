@@ -25,6 +25,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private let documentSplit = NSSplitView()
     private(set) var viewMode: ViewMode = .source
     private(set) var sidebarVisible = true
+    private var sidebarWidth: CGFloat = 270
     private struct WorkspaceLayout {
         let sidebarWidth: CGFloat?
         let toolbarVisible: Bool
@@ -161,7 +162,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         let wsTitle = NSTextField(labelWithString: "WORKSPACE")
         wsTitle.font = .systemFont(ofSize: 11, weight: .semibold)
         wsTitle.textColor = .secondaryLabelColor
-        wsTitle.lineBreakMode = .byTruncatingTail
+        wsTitle.lineBreakMode = .byTruncatingMiddle
+        wsTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         workspaceTitleLabel = wsTitle
 
         let refresh = NSButton()
@@ -208,8 +210,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             browser.view.trailingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor),
             browser.view.bottomAnchor.constraint(equalTo: sidebarContainer.bottomAnchor)
         ])
-        sidebarContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
-        sidebarContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 360).isActive = true
+        sidebarContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        sidebarContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 520).isActive = true
 
         // Right workspace pane: editor-scoped tab bar + document split + writing status bar
         let rightPane = NSView()
@@ -294,7 +296,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         workspaceSplit.dividerStyle = .thin
         workspaceSplit.addArrangedSubview(sidebarContainer)
         workspaceSplit.addArrangedSubview(rightPane)
-        workspaceSplit.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        // Hold the sidebar steady on window resize, below AppKit's divider-drag priority (490).
+        workspaceSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
         workspaceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 1)
         workspaceSplit.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(workspaceSplit)
@@ -316,7 +319,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         self.statusLabel = status
         self.statsLabel = stats
         container.layoutSubtreeIfNeeded()
-        workspaceSplit.setPosition(230, ofDividerAt: 0)
+        workspaceSplit.setPosition(sidebarWidth, ofDividerAt: 0)
         window.center()
         if show { window.makeKeyAndOrderFront(nil) }
         window.makeFirstResponder(self.textView)
@@ -505,10 +508,11 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
 
     @objc func toggleSidebar(_ sender: Any?) {
         guard !transitionActive, !distractionFree else { return }
+        if sidebarVisible { sidebarWidth = sidebarContainer.frame.width }
         sidebarVisible.toggle()
         sidebarContainer.isHidden = !sidebarVisible
         workspaceSplit.adjustSubviews()
-        if sidebarVisible { workspaceSplit.setPosition(230, ofDividerAt: 0) }
+        if sidebarVisible { workspaceSplit.setPosition(sidebarWidth, ofDividerAt: 0) }
     }
 
     private func updateWritingStats() {
@@ -629,7 +633,9 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         if let document = readDocument {
             statusLabel?.stringValue = "\(document.displayName): \(document.session.status)"
         } else {
-            statusLabel?.stringValue = lastReadStatus ?? (active == nil ? "Open a folder or Markdown file to start." : session.status)
+            let emptyStatus = browser.rootURL == nil ? "Open a folder or Markdown file to start."
+                : "Select a Markdown file in the workspace or use Quick Open (⌘P)."
+            statusLabel?.stringValue = lastReadStatus ?? (active == nil ? emptyStatus : session.status)
         }
         statusLabel?.toolTip = statusLabel?.stringValue
         updateWritingStats()
@@ -684,6 +690,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     func openWorkspace(_ url: URL) {
         guard canStartOperation else { return }
         browser.open(url)
+        workspaceTitleLabel?.toolTip = url.path
         updateUI()
     }
     @objc func refreshFolder(_ sender: Any?) {
