@@ -82,13 +82,19 @@ enum TextFileReader {
 
         guard !data.contains(0) else { throw TextFileReadError.containsNullBytes }
         let textData = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...]
-        // This strict decoder preserves U+FEFF and supports macOS 14. NUL was
-        // rejected above, so only this temporary buffer's terminator ends text.
-        let terminatedUTF8 = textData.map { CChar(bitPattern: $0) } + [0]
-        let text = terminatedUTF8.withUnsafeBufferPointer { buffer in
-            String(validatingCString: buffer.baseAddress!) // Always contains the terminator.
+        // Validate UTF-8 directly on macOS 15+; fall back to a single contiguous NUL-terminated buffer on macOS 14.
+        let decoded: String?
+        if #available(macOS 15.0, *) {
+            decoded = String(validating: textData, as: UTF8.self)
+        } else {
+            var terminated = Data(capacity: textData.count + 1)
+            terminated.append(textData)
+            terminated.append(0)
+            decoded = terminated.withUnsafeBytes { raw in
+                String(validatingCString: raw.bindMemory(to: CChar.self).baseAddress!)
+            }
         }
-        guard let text else {
+        guard let text = decoded else {
             throw TextFileReadError.invalidUTF8
         }
         let eligibility = FileSaveInspection.eligibility(saveBaseline, descriptor: descriptor,

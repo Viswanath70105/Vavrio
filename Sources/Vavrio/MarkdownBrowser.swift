@@ -11,7 +11,7 @@ struct MarkdownEntry: Sendable {
                 let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
                 guard values.isSymbolicLink != true else { return nil }
                 if values.isDirectory == true { return MarkdownEntry(url: url, isDirectory: true) }
-                guard values.isRegularFile == true, url.pathExtension.lowercased() == "md" else { return nil }
+                guard values.isRegularFile == true, MarkdownFileType.isMarkdownURL(url) else { return nil }
                 return MarkdownEntry(url: url, isDirectory: false)
             }.sorted {
                 if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
@@ -43,15 +43,19 @@ final class MarkdownBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("files"))
         column.title = "Markdown Files"; column.width = 220
         outline.addTableColumn(column); outline.outlineTableColumn = column
+        outline.headerView = nil
+        outline.backgroundColor = .clear
         outline.dataSource = self; outline.delegate = self
         outline.target = self; outline.action = #selector(clicked)
-        outline.rowHeight = 30
+        outline.rowHeight = 28
         outline.style = .sourceList
         outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         outline.allowsEmptySelection = true
         outline.autoresizesOutlineColumn = true
+        view.drawsBackground = false
+        view.borderType = .noBorder
         view.documentView = outline; view.hasVerticalScroller = true
-        view.hasHorizontalScroller = true
+        view.hasHorizontalScroller = false
     }
     func open(_ url: URL) {
         generation = UUID()

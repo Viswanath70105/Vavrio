@@ -100,6 +100,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = editor; item.tag = action.rawValue; item.keyEquivalentModifierMask = modifiers
         }
         editItem.submenu = editMenu; menuBar.addItem(editItem)
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let sourceOnly = viewMenu.addItem(withTitle: "Source Only", action: #selector(EditorWindowController.showSourceOnly(_:)), keyEquivalent: "")
+        sourceOnly.target = editor
+        let splitView = viewMenu.addItem(withTitle: "Split View", action: #selector(EditorWindowController.showSplitView(_:)), keyEquivalent: "")
+        splitView.target = editor
+        let readerOnly = viewMenu.addItem(withTitle: "Reader Only", action: #selector(EditorWindowController.showReaderOnly(_:)), keyEquivalent: "")
+        readerOnly.target = editor
+        viewMenu.addItem(.separator())
+        let toggleReader = viewMenu.addItem(withTitle: "Toggle Reader", action: #selector(EditorWindowController.toggleReader(_:)), keyEquivalent: "\\")
+        toggleReader.target = editor
+        let writingLayout = viewMenu.addItem(withTitle: "Writing Layout", action: #selector(EditorWindowController.toggleWritingLayout(_:)), keyEquivalent: "")
+        writingLayout.target = editor
+        let toggleSidebar = viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(EditorWindowController.toggleSidebar(_:)), keyEquivalent: "s")
+        toggleSidebar.keyEquivalentModifierMask = [.command, .option]
+        toggleSidebar.target = editor
+        let cycleMode = viewMenu.addItem(withTitle: "Cycle View Mode", action: #selector(EditorWindowController.cycleViewMode(_:)), keyEquivalent: "r")
+        cycleMode.keyEquivalentModifierMask = [.command, .shift]
+        cycleMode.target = editor
+        viewMenu.addItem(.separator())
+        let syncScroll = viewMenu.addItem(withTitle: "Sync Scroll", action: #selector(EditorWindowController.toggleSyncScroll(_:)), keyEquivalent: "")
+        syncScroll.target = editor
+        viewItem.submenu = viewMenu; menuBar.addItem(viewItem)
         let navigateItem = NSMenuItem()
         let navigate = NSMenu(title: "Navigate")
         let quick = navigate.addItem(withTitle: "Quick Open…", action: #selector(EditorWindowController.quickOpen(_:)), keyEquivalent: "p")

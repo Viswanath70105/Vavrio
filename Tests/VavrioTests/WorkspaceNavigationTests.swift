@@ -27,13 +27,13 @@ struct WorkspaceNavigationTests {
         let nested = root.appendingPathComponent("notes")
         let hidden = root.appendingPathComponent(".hidden")
         for url in [nested, hidden] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
-        for path in ["README.md", "notes/UPPER.MD", "notes/source.swift", ".secret.md", ".hidden/private.md"] {
+        for path in ["README.md", "notes/UPPER.MD", "notes/guide.markdown", "notes/source.swift", ".secret.md", ".hidden/private.md"] {
             try Data("content".utf8).write(to: root.appendingPathComponent(path))
         }
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias.md"), withDestinationURL: root.appendingPathComponent("README.md"))
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("loop"), withDestinationURL: root)
         let scan = WorkspaceNavigation.scan(root)
-        #expect(Set(scan.files.map(\.relativePath)) == ["README.md", "notes/UPPER.MD"])
+        #expect(Set(scan.files.map(\.relativePath)) == ["README.md", "notes/UPPER.MD", "notes/guide.markdown"])
         #expect(!scan.truncated && scan.unreadableDirectories == 0)
         let limited = WorkspaceNavigation.scan(root, maximumFiles: 1)
         #expect(limited.files.count == 1 && limited.truncated)

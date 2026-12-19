@@ -33,7 +33,7 @@ enum WorkspaceNavigation {
                 // DirectoryEnumerator does not descend through symlinks. Calling
                 // skipDescendants on a non-directory can skip a later directory.
                 if values.isSymbolicLink == true { continue }
-                guard values.isRegularFile == true, url.pathExtension.lowercased() == "md" else { continue }
+                guard values.isRegularFile == true, MarkdownFileType.isMarkdownURL(url) else { continue }
                 let path = url.standardizedFileURL.path
                 guard path.hasPrefix(base) else { continue }
                 result.files.append(WorkspaceFile(url: url, relativePath: String(path.dropFirst(base.count))))

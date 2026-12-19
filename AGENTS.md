@@ -1,6 +1,6 @@
 # Vavrio — Repository Instructions
 
-Vavrio is a native macOS IDE in development, with a planned independently reusable AI coding-agent runtime. The current product is a multi-document Markdown workspace with a native reader on an Apple M1 MacBook Pro with 8 GB unified memory. Save As and the runtime are not implemented. Resource advantages have not been demonstrated.
+Vavrio is a native macOS IDE in development, with a planned independently reusable AI coding-agent runtime. The current product is a multi-document Markdown workspace with a native reader on an Apple M1 MacBook Pro with 8 GB unified memory. The runtime is not implemented. Resource advantages have not been demonstrated.
 
 ## Orientation and communication
 

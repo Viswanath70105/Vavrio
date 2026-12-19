@@ -19,6 +19,8 @@ Create or open Markdown files in tabs, edit independently, and read common Markd
 - File → Reload from Disk rereads the active document. Dirty or uncertain documents require confirmation; Cancel is the default. Copy wanted edits first. Successful reload replaces text, clears undo/redo, and resets selection and scrolling to the start.
 - File → Reveal Recovery Folder reveals the latest recorded recovery or cleanup directory for the active document when no operation or dialog is pending. A missing directory produces an error; it is never recreated or deleted.
 - Reader toggles the rendered pane and follows unsaved edits.
+- View → Writing Layout is on by default. Source and Reader use a centered column on wide screens and smaller margins in narrow panes. Source keeps Markdown punctuation visible and uses proportional prose, hanging list indents and monospaced code. Turn Writing Layout off for full-width panes and monospaced source. The Command Palette also offers this switch. It applies across tabs for the current window and resets on launch.
+- Toggle the sidebar with ⌥⌘S. The status bar shows whitespace-delimited source words (including standalone Markdown markers), estimated reading time at 200 words per minute, cursor line and UTF-16 column, and line ending. Counts above 8 KiB refresh after a 120 ms typing pause on a background worker. During that pause the previous count can remain visible.
 
 Switching tabs retains text, selection, scrolling and undo history. Closing a tab does not delete its file.
 The explorer omits hidden entries and symlinks. Folder changes leave existing tabs open.
@@ -82,9 +84,12 @@ Save As is available for clean, dirty, save-ineligible, conflicted, and uncertai
 
 Dirty untitled documents offer Save/Discard/Cancel on close or quit. Save-ineligible or uncertain documents offer Save As instead. Cancelling the destination panel or encountering a failed/uncertain creation keeps the document open. The document lifecycle remains explicit in DocumentSession; NSDocument migration is deferred until broader features such as autosave or restoration are considered.
 
-The reader supports headings, emphasis, code, bullets/task lists, quotes and HTTP(S) links.
-Tables remain monospaced Markdown; images and relative-link navigation are unsupported.
-Rendering is debounced by 200 ms and limited to 200,000 characters; the source remains complete.
+Source syntax highlighting covers the first 120,000 UTF-16 units. Ordinary small edits in fully highlighted, fence-free documents restyle the affected lines. Larger changes and documents with code fences can require another pass over the highlighted range, which still runs on the main thread. Styling is a visual aid and does not implement a full Markdown grammar.
+
+The reader supports headings, emphasis, inline code, syntax-highlighted fenced code blocks (with language labels), ordered and nested lists, task lists, nested blockquotes, aligned native tables, thematic breaks, and HTTP(S) links.
+Images and relative-link navigation are unsupported.
+Parsing and syntax tokenization run off the main actor, debounced by 150 ms and limited to 200,000 characters; the source remains complete.
+Use the Source / Split / Reader control, `⌘\` (Toggle Reader), or `⇧⌘R` (Cycle View Mode) to switch layouts; View → Sync Scroll keeps the editor and reader aligned in Split view.
 Autosave, file management and tab restoration are not implemented.
 
 ## Architecture

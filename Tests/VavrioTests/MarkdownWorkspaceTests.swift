@@ -9,13 +9,13 @@ struct MarkdownWorkspaceTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
-        for name in ["a.md", "B.MD", "code.swift", ".hidden.md"] {
+        for name in ["a.md", "B.MD", "c.markdown", "code.swift", ".hidden.md"] {
             try Data("text".utf8).write(to: root.appendingPathComponent(name))
         }
         try FileManager.default.createDirectory(at: root.appendingPathComponent("folder"), withIntermediateDirectories: false)
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link.md"), withDestinationURL: root.appendingPathComponent("a.md"))
         let entries = try MarkdownEntry.read(root)
-        #expect(entries.map { $0.url.lastPathComponent } == ["folder", "a.md", "B.MD"])
+        #expect(entries.map { $0.url.lastPathComponent } == ["folder", "a.md", "B.MD", "c.markdown"])
         #expect(entries.first?.isDirectory == true)
     }
 
@@ -102,7 +102,11 @@ struct MarkdownWorkspaceTests {
         let reader = MarkdownReader()
         reader.update("# Old")
         reader.update("# Current unsaved text")
-        try await Task.sleep(for: .milliseconds(300))
+        // AppKit tests share the main actor. Check the first result, even if it is stale.
+        let deadline = ContinuousClock.now + .seconds(4)
+        while reader.textView.string.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(reader.textView.string == "Current unsaved text\n")
         reader.clear()
         #expect(!reader.textView.string.contains("Current unsaved text"))
@@ -131,6 +135,28 @@ struct MarkdownWorkspaceTests {
         app.toggleReader(nil)
         app.toggleReader(nil)
         #expect(active.session.text == "unsaved")
+    }
+
+    @Test func deduplicatesTabsOpenedViaSymlinkedParentDirectory() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let realDir = root.appendingPathComponent("real")
+        let linkDir = root.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = realDir.appendingPathComponent("note.markdown")
+        try Data("# Hello\n".utf8).write(to: file)
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+        let viaAlias = linkDir.appendingPathComponent("note.markdown")
+
+        let app = EditorWindowController()
+        defer { app.window?.orderOut(nil) }
+        app.openURL(file)
+        while app.busy { await Task.yield() }
+        #expect(app.documents.count == 1)
+        app.openURL(viaAlias)
+        while app.busy { await Task.yield() }
+        #expect(app.documents.count == 1)
     }
 
 }

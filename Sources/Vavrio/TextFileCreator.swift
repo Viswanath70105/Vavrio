@@ -7,7 +7,7 @@ enum FileCreationFailure: Error, Sendable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .destinationExists: "Save As creates new files only. Choose a destination that does not exist."
-        case .invalidDestination: "Choose a local .md file in an existing supported folder."
+        case .invalidDestination: "Choose a local .md or .markdown file in an existing supported folder."
         case .reservedDestination: "This path belongs to an open document or an unresolved save. Choose a different new destination."
         case .parentChanged: "The destination folder changed during creation. Your text is retained; choose a new destination again."
         case .storage(let error): error.localizedDescription
@@ -94,7 +94,7 @@ enum TextFileCreator {
             catch { return directory }
         }
         do {
-            guard selected.isFileURL, selected.pathExtension.lowercased() == "md" else {
+            guard selected.isFileURL, MarkdownFileType.isMarkdownURL(selected) else {
                 throw FileCreationFailure.invalidDestination
             }
             let bytes = try TextFileEncoder.encode(text, hasUTF8BOM: hasUTF8BOM)

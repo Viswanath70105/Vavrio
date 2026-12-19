@@ -2,18 +2,44 @@ import AppKit
 import UniformTypeIdentifiers
 
 @MainActor
-final class EditorWindowController: NSWindowController, NSMenuItemValidation, NSWindowDelegate, NSTextViewDelegate {
+final class EditorWindowController: NSWindowController, NSMenuItemValidation, NSWindowDelegate, NSTextViewDelegate, NSToolbarDelegate {
+    private enum ToolbarID {
+        static let toggleSidebar = NSToolbarItem.Identifier("vavrio.toggleSidebar")
+        static let openFolder = NSToolbarItem.Identifier("vavrio.openFolder")
+        static let newDocument = NSToolbarItem.Identifier("vavrio.newDocument")
+        static let quickOpen = NSToolbarItem.Identifier("vavrio.quickOpen")
+        static let save = NSToolbarItem.Identifier("vavrio.save")
+        static let viewMode = NSToolbarItem.Identifier("vavrio.viewMode")
+    }
     private var textView: NSTextView?
     private let emptySession = DocumentSession()
     private var session: DocumentSession { active?.session ?? emptySession }
     private(set) var documents: [EditorDocument] = []
     private(set) var active: EditorDocument?
     private let editorHost = NSView()
-    private let tabs = NSStackView()
-    private let reader = MarkdownReader()
+    private var tabBar: WorkspaceTabBar!
+    enum ViewMode: Int, CaseIterable { case source = 0, split = 1, reader = 2 }
+    let reader = MarkdownReader()
+    private let workspaceSplit = NSSplitView()
+    private let sidebarContainer = NSVisualEffectView()
     private let documentSplit = NSSplitView()
-    private var readerVisible = false
-    private var readerButton: NSButton?
+    private(set) var viewMode: ViewMode = .source
+    private(set) var sidebarVisible = true
+    private(set) var writingLayout = true
+    private var readerVisible: Bool { viewMode != .source }
+    private(set) var syncScrollEnabled = true
+    private var viewModeControl: NSSegmentedControl?
+    private nonisolated(unsafe) var editorScrollObserver: NSObjectProtocol?
+    private var isSyncingEditorScroll = false
+    private struct StatsKey: Equatable {
+        let id: UUID
+        let revision: UInt64
+    }
+    private var statsKey: StatsKey?
+    private var statsIndex: WritingStats.Index?
+    private let statsWorker = WritingStatsWorker()
+    private var statsTask: Task<Void, Never>?
+    private(set) var writingStats: WritingStats?
     private let browser = MarkdownBrowser()
     private enum OperationKind { case open, reload, save }
     private var operation: (kind: OperationKind, document: EditorDocument)?
@@ -26,16 +52,23 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         return operation.document
     }
     private var lastReadStatus: String?
+    private var workspaceTitleLabel: NSTextField?
     private var refreshButton: NSButton?
     private var editorUndoManager: UndoManager { active?.undoManager ?? emptyUndoManager }
     private let emptyUndoManager = UndoManager()
     private var openButton: NSButton?
+    private var newButton: NSButton?
+    private var quickOpenButton: NSButton?
     private var saveButton: NSButton?
     private var cancelButton: NSButton?
     private var statusLabel: NSTextField?
+    private var statsLabel: NSTextField?
     private var transitionActive = false
     private(set) var navigationPalette: NavigationPalette?
-    private static let supportedMarkdownExtensions: Set<String> = ["md", "markdown"]
+    private static var markdownContentTypes: [UTType] {
+        let types = ["md", "markdown"].compactMap { UTType(filenameExtension: $0) }
+        return types.isEmpty ? [.plainText] : types
+    }
     private var pendingExternalURLs: [URL] = []
     private var scanWorker: Task<WorkspaceFileScan, Never>?
     private var scanToken: UUID?
@@ -71,81 +104,192 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         configureWindow(show: false)
     }
     required init?(coder: NSCoder) { fatalError("Use init(decision:)") }
+    deinit {
+        if let editorScrollObserver {
+            NotificationCenter.default.removeObserver(editorScrollObserver)
+        }
+    }
 
     func configureWindow(show: Bool) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 680),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.minSize = NSSize(width: 640, height: 320)
         window.isReleasedWhenClosed = false
+        window.toolbarStyle = .unified
         window.delegate = self
+
+        let toolbar = NSToolbar(identifier: "VavrioMainToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+
         let container = NSView()
-        let openButton = NSButton(title: "Open Folder…", target: self, action: #selector(openFolder(_:)))
-        let saveButton = NSButton(title: "Save", target: self, action: #selector(saveDocument(_:)))
-        let cancelButton = NSButton(title: "Cancel Read", target: self, action: #selector(cancelRead(_:)))
-        let refresh = NSButton(title: "Refresh", target: self, action: #selector(refreshFolder(_:)))
+
+        // Full-height translucent macOS sidebar
+        sidebarContainer.material = .sidebar
+        sidebarContainer.blendingMode = .behindWindow
+        sidebarContainer.state = .followsWindowActiveState
+
+        let sidebarHeader = NSView()
+        let wsTitle = NSTextField(labelWithString: "WORKSPACE")
+        wsTitle.font = .systemFont(ofSize: 11, weight: .semibold)
+        wsTitle.textColor = .secondaryLabelColor
+        wsTitle.lineBreakMode = .byTruncatingTail
+        workspaceTitleLabel = wsTitle
+
+        let refresh = NSButton()
+        refresh.isBordered = false
+        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh Explorer")
+        refresh.symbolConfiguration = .init(pointSize: 11.5, weight: .medium)
+        refresh.contentTintColor = .secondaryLabelColor
+        refresh.toolTip = "Refresh Explorer"
+        refresh.target = self
+        refresh.action = #selector(refreshFolder(_:))
         refreshButton = refresh
-        let close = NSButton(title: "Reader", target: self, action: #selector(toggleReader(_:)))
-        close.setButtonType(.pushOnPushOff)
-        close.toolTip = "Show or hide the rendered Markdown reader"
-        readerButton = close
-        let buttons = NSStackView(views: [openButton, refresh, saveButton, cancelButton, close])
-        tabs.orientation = .horizontal
-        tabs.spacing = 4
-        let tabScroll = NSScrollView()
-        tabScroll.hasHorizontalScroller = true
-        tabScroll.documentView = tabs
-        tabs.translatesAutoresizingMaskIntoConstraints = false
-        tabs.leadingAnchor.constraint(equalTo: tabScroll.contentView.leadingAnchor).isActive = true
-        tabs.topAnchor.constraint(equalTo: tabScroll.contentView.topAnchor).isActive = true
-        tabs.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        let split = NSSplitView()
-        split.isVertical = true
-        split.dividerStyle = .thin
-        split.addArrangedSubview(browser.view)
+
+        let sidebarDivider = NSBox()
+        sidebarDivider.boxType = .separator
+
+        for view in [wsTitle, refresh] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            sidebarHeader.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            sidebarHeader.heightAnchor.constraint(equalToConstant: 34),
+            wsTitle.leadingAnchor.constraint(equalTo: sidebarHeader.leadingAnchor, constant: 14),
+            wsTitle.centerYAnchor.constraint(equalTo: sidebarHeader.centerYAnchor),
+            wsTitle.trailingAnchor.constraint(lessThanOrEqualTo: refresh.leadingAnchor, constant: -6),
+            refresh.trailingAnchor.constraint(equalTo: sidebarHeader.trailingAnchor, constant: -10),
+            refresh.centerYAnchor.constraint(equalTo: sidebarHeader.centerYAnchor),
+            refresh.widthAnchor.constraint(equalToConstant: 22),
+            refresh.heightAnchor.constraint(equalToConstant: 22)
+        ])
+
+        for view in [sidebarHeader, sidebarDivider, browser.view] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            sidebarContainer.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            sidebarHeader.topAnchor.constraint(equalTo: sidebarContainer.topAnchor),
+            sidebarHeader.leadingAnchor.constraint(equalTo: sidebarContainer.leadingAnchor),
+            sidebarHeader.trailingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor),
+            sidebarDivider.topAnchor.constraint(equalTo: sidebarHeader.bottomAnchor),
+            sidebarDivider.leadingAnchor.constraint(equalTo: sidebarContainer.leadingAnchor),
+            sidebarDivider.trailingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor),
+            browser.view.topAnchor.constraint(equalTo: sidebarDivider.bottomAnchor),
+            browser.view.leadingAnchor.constraint(equalTo: sidebarContainer.leadingAnchor),
+            browser.view.trailingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor),
+            browser.view.bottomAnchor.constraint(equalTo: sidebarContainer.bottomAnchor)
+        ])
+        sidebarContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
+        sidebarContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 360).isActive = true
+
+        // Right workspace pane: editor-scoped tab bar + document split + writing status bar
+        let rightPane = NSView()
+        tabBar = WorkspaceTabBar(target: self, addAction: #selector(newDocument(_:)))
+
         documentSplit.isVertical = true
         documentSplit.dividerStyle = .thin
         documentSplit.addArrangedSubview(editorHost)
         documentSplit.addArrangedSubview(reader.view)
         reader.view.isHidden = true
-        split.addArrangedSubview(documentSplit)
-        browser.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        reader.onTopSourceLineChanged = { [weak self] line in
+            self?.syncEditorScroll(toSourceLine: line)
+        }
+        reader.onScrollFractionChanged = { [weak self] fraction in
+            self?.syncEditorScroll(fraction: fraction)
+        }
         editorHost.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+
+        let statusTopDivider = NSBox()
+        statusTopDivider.boxType = .separator
+        let statusBar = NSView()
+        let status = NSTextField(labelWithString: session.status)
+        status.font = .systemFont(ofSize: 11.5)
+        status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byTruncatingMiddle
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let cancelButton = NSButton(title: "Cancel Read", target: self, action: #selector(cancelRead(_:)))
+        cancelButton.controlSize = .small
+        cancelButton.bezelStyle = .rounded
+        cancelButton.isHidden = true
+        cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let stats = NSTextField(labelWithString: "")
+        stats.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        stats.textColor = .secondaryLabelColor
+        stats.lineBreakMode = .byTruncatingTail
+        stats.alignment = .right
+        stats.setContentHuggingPriority(.required, for: .horizontal)
+        stats.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+
+        let statusGroup = NSStackView(views: [status, cancelButton])
+        statusGroup.spacing = 8
+        statusGroup.alignment = .centerY
+        for view in [statusGroup, stats] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            statusBar.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            statusBar.heightAnchor.constraint(equalToConstant: 26),
+            statusGroup.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor, constant: 12),
+            statusGroup.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor),
+            statusGroup.trailingAnchor.constraint(lessThanOrEqualTo: stats.leadingAnchor, constant: -12),
+            statusGroup.widthAnchor.constraint(greaterThanOrEqualTo: statusBar.widthAnchor, multiplier: 0.4),
+            stats.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor, constant: -12),
+            stats.centerYAnchor.constraint(equalTo: statusBar.centerYAnchor)
+        ])
+
+        for view in [tabBar!, documentSplit, statusTopDivider, statusBar] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            rightPane.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: rightPane.topAnchor),
+            tabBar.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
+            tabBar.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
+            documentSplit.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            documentSplit.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
+            documentSplit.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
+            documentSplit.bottomAnchor.constraint(equalTo: statusTopDivider.topAnchor),
+            statusTopDivider.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
+            statusTopDivider.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
+            statusTopDivider.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+            statusBar.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: rightPane.bottomAnchor)
+        ])
+
+        workspaceSplit.isVertical = true
+        workspaceSplit.dividerStyle = .thin
+        workspaceSplit.addArrangedSubview(sidebarContainer)
+        workspaceSplit.addArrangedSubview(rightPane)
+        workspaceSplit.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        workspaceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+        workspaceSplit.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(workspaceSplit)
+        NSLayoutConstraint.activate([
+            workspaceSplit.topAnchor.constraint(equalTo: container.topAnchor),
+            workspaceSplit.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            workspaceSplit.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            workspaceSplit.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+
         browser.onOpen = { [weak self] url in self?.openURL(url) }
         browser.onError = { [weak self] message in
             self?.statusLabel?.stringValue = "Couldn’t read folder: " + message
         }
-        buttons.spacing = 8
-        let status = NSTextField(labelWithString: session.status)
-        status.font = .systemFont(ofSize: 12)
-        status.textColor = .secondaryLabelColor
-        status.lineBreakMode = .byTruncatingMiddle
-        for view in [buttons, tabScroll, split, status] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            buttons.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            buttons.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
-            buttons.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -12),
-            tabScroll.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 8),
-            tabScroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            tabScroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            tabScroll.heightAnchor.constraint(equalToConstant: 44),
-            split.topAnchor.constraint(equalTo: tabScroll.bottomAnchor),
-            split.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            split.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            split.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -6),
-            status.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            status.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            status.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8)
-        ])
+
         window.contentView = container
         self.window = window
-        self.openButton = openButton; self.saveButton = saveButton
-        self.cancelButton = cancelButton; self.statusLabel = status
+        self.cancelButton = cancelButton
+        self.statusLabel = status
+        self.statsLabel = stats
         container.layoutSubtreeIfNeeded()
-        split.setPosition(220, ofDividerAt: 0)
+        workspaceSplit.setPosition(230, ofDividerAt: 0)
         window.center()
         if show { window.makeKeyAndOrderFront(nil) }
         window.makeFirstResponder(self.textView)
@@ -153,11 +297,140 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         if show { NSApplication.shared.activate() }
     }
 
+    // MARK: - NSToolbarDelegate
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [ToolbarID.toggleSidebar, ToolbarID.openFolder, ToolbarID.newDocument, .flexibleSpace,
+         ToolbarID.quickOpen, ToolbarID.save, ToolbarID.viewMode]
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        switch itemIdentifier {
+        case ToolbarID.toggleSidebar:
+            let button = NSButton(image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle Sidebar")!,
+                                  target: self, action: #selector(toggleSidebar(_:)))
+            button.bezelStyle = .texturedRounded
+            button.toolTip = "Toggle Sidebar (⌥⌘S)"
+            item.label = "Sidebar"
+            item.view = button
+        case ToolbarID.openFolder:
+            let button = NSButton(image: NSImage(systemSymbolName: "folder", accessibilityDescription: "Open Folder")!,
+                                  target: self, action: #selector(openFolder(_:)))
+            button.bezelStyle = .texturedRounded
+            button.toolTip = "Open Folder (⇧⌘O)"
+            item.label = "Open Folder"
+            item.view = button
+            openButton = button
+        case ToolbarID.newDocument:
+            let button = NSButton(image: NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "New Document")!,
+                                  target: self, action: #selector(newDocument(_:)))
+            button.bezelStyle = .texturedRounded
+            button.toolTip = "New Markdown Document (⌘N)"
+            item.label = "New"
+            item.view = button
+            newButton = button
+        case ToolbarID.quickOpen:
+            let button = NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Quick Open")!,
+                                  target: self, action: #selector(quickOpen(_:)))
+            button.bezelStyle = .texturedRounded
+            button.toolTip = "Quick Open (⌘P)"
+            item.label = "Quick Open"
+            item.view = button
+            quickOpenButton = button
+        case ToolbarID.save:
+            let button = NSButton(image: NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save")!,
+                                  target: self, action: #selector(saveDocument(_:)))
+            button.bezelStyle = .texturedRounded
+            button.toolTip = "Save (⌘S)"
+            item.label = "Save"
+            item.view = button
+            saveButton = button
+        case ToolbarID.viewMode:
+            let modeControl = NSSegmentedControl(labels: ["Source", "Split", "Reader"], trackingMode: .selectOne,
+                                                 target: self, action: #selector(viewModeSegmentChanged(_:)))
+            modeControl.selectedSegment = viewMode.rawValue
+            modeControl.toolTip = "Switch between Source, Split, and Reader views (⇧⌘R)"
+            item.label = "View"
+            item.view = modeControl
+            viewModeControl = modeControl
+        default:
+            return nil
+        }
+        return item
+    }
+
+    @objc func toggleWritingLayout(_ sender: Any?) {
+        guard !transitionActive, active?.textView.hasMarkedText() != true else { return }
+        writingLayout.toggle()
+        isSyncingEditorScroll = true
+        active?.setWritingLayout(writingLayout)
+        reader.textView.setWritingLayout(writingLayout)
+        isSyncingEditorScroll = false
+        syncReaderScrollFromActiveEditor()
+    }
+
+    @objc func toggleSidebar(_ sender: Any?) {
+        guard !transitionActive else { return }
+        sidebarVisible.toggle()
+        sidebarContainer.isHidden = !sidebarVisible
+        workspaceSplit.adjustSubviews()
+        if sidebarVisible { workspaceSplit.setPosition(230, ofDividerAt: 0) }
+    }
+
+    private func updateWritingStats() {
+        guard let active, active.session.canEdit else {
+            statsTask?.cancel()
+            statsKey = nil
+            statsIndex = nil
+            displayStats(nil)
+            return
+        }
+        let key = StatsKey(id: active.id, revision: active.session.revision)
+        if statsKey != key {
+            statsTask?.cancel()
+            if statsKey?.id != key.id { displayStats(nil) }
+            statsKey = key
+            statsIndex = nil
+            let text = active.session.text
+            if text.utf8.count > 8_192 {
+                statsTask = Task { [weak self, statsWorker] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(120))
+                        let index = try await statsWorker.index(text)
+                        guard !Task.isCancelled, let self, self.statsKey == key else { return }
+                        self.statsIndex = index
+                        self.updateWritingStats()
+                    } catch { return } // Superseded by another edit or tab.
+                }
+                return
+            }
+            statsIndex = WritingStats.Index(text)
+        }
+        if let statsIndex {
+            displayStats(statsIndex.stats(at: active.textView.selectedRange().location))
+        }
+    }
+
+    private func displayStats(_ stats: WritingStats?) {
+        guard stats != writingStats else { return }
+        writingStats = stats
+        statsLabel?.stringValue = stats?.formattedSummary ?? ""
+        statsLabel?.toolTip = stats?.formattedSummary
+    }
+
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { editorUndoManager }
     func textDidChange(_ notification: Notification) {
         guard let source = notification.object as? NSTextView,
               let document = documents.first(where: { $0.textView === source }) else { return }
         document.session.edit(source.string)
+        document.scheduleHighlight()
+    }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard let source = notification.object as? NSTextView, source === active?.textView else { return }
+        updateWritingStats()
     }
     func undoManager(for view: NSTextView) -> UndoManager? {
         documents.first { $0.textView === view }?.undoManager
@@ -167,30 +440,38 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         window?.representedURL = session.file?.url
         window?.isDocumentEdited = documents.contains { $0.session.isDirty }
         for document in documents { document.textView.isEditable = document.session.canEdit && !transitionActive }
+        workspaceTitleLabel?.stringValue = browser.rootURL?.lastPathComponent.uppercased() ?? "WORKSPACE"
         openButton?.isEnabled = canStartOperation
+        newButton?.isEnabled = canStartOperation
+        quickOpenButton?.isEnabled = canStartOperation
+        tabBar?.addButton.isEnabled = canStartOperation
         refreshButton?.isEnabled = canStartOperation && browser.rootURL != nil
-        readerButton?.isEnabled = !transitionActive
+        viewModeControl?.isEnabled = !transitionActive
+        viewModeControl?.selectedSegment = viewMode.rawValue
         saveButton?.isEnabled = session.canInvokeSave && !transitionActive && !busy
-        cancelButton?.isEnabled = readDocument?.session.isLoading == true && !transitionActive
+        let isLoading = readDocument?.session.isLoading == true
+        cancelButton?.isHidden = !isLoading
+        cancelButton?.isEnabled = isLoading && !transitionActive
         if let document = readDocument {
             statusLabel?.stringValue = "\(document.displayName): \(document.session.status)"
         } else {
             statusLabel?.stringValue = lastReadStatus ?? (active == nil ? "Open a folder or Markdown file to start." : session.status)
         }
         statusLabel?.toolTip = statusLabel?.stringValue
+        updateWritingStats()
         if readerVisible {
             if active != nil { reader.update(session.text) } else { reader.clear() }
         }
-        for (index, view) in tabs.arrangedSubviews.enumerated() {
-            guard let row = view as? NSStackView, let button = row.arrangedSubviews.first as? NSButton, documents.indices.contains(index) else { continue }
+        for (index, tab) in (tabBar?.tabViews ?? []).enumerated() where documents.indices.contains(index) {
             let document = documents[index]
-            button.title = (document.session.isDirty ? "● " : "") + document.displayName
-            button.state = document === active ? .on : .off
-            button.toolTip = document.url?.path ?? document.displayName
-            (row.arrangedSubviews.last as? NSButton)?.toolTip = "Close " + document.displayName
-            (row.arrangedSubviews.last as? NSButton)?.setAccessibilityLabel("Close " + document.displayName)
-            button.isEnabled = canSelectLoaded && document.session.canEdit
-            (row.arrangedSubviews.last as? NSButton)?.isEnabled = canStartOperation
+            tab.configure(
+                title: document.displayName,
+                toolTip: document.url?.path ?? document.displayName,
+                isActive: document === active,
+                isDirty: document.session.isDirty,
+                canSelect: canSelectLoaded && document.session.canEdit,
+                canClose: canStartOperation
+            )
         }
     }
     @objc func openDocument(_ sender: Any?) {
@@ -199,8 +480,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         Task {
             let panel = NSOpenPanel()
             panel.title = "Open Markdown File"
-            panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-            panel.message = "Open an existing UTF-8 .md file, up to 2 MiB."
+            panel.allowedContentTypes = Self.markdownContentTypes
+            panel.message = "Open an existing UTF-8 Markdown (.md, .markdown) file, up to 2 MiB."
             panel.canChooseFiles = true; panel.canChooseDirectories = false
             panel.allowsMultipleSelection = false
             let response = await panel.beginSheetModal(for: window)
@@ -235,14 +516,21 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         guard canStartOperation, browser.rootURL != nil else { return }
         browser.refresh()
     }
+    private func existingDocument(for url: URL) -> EditorDocument? {
+        let canonical = TextFileCreator.canonicalDestination(url)
+        return documents.first { doc in
+            guard let docURL = doc.url else { return false }
+            return TextFileCreator.canonicalDestination(docURL) == canonical
+        }
+    }
     @discardableResult
     func openExternalURLs(_ urls: [URL]) -> Bool {
         var accepted = false
         for raw in urls where raw.isFileURL {
-            guard Self.supportedMarkdownExtensions.contains(raw.pathExtension.lowercased()) else { continue }
-            let standardized = raw.standardizedFileURL
-            if !pendingExternalURLs.contains(standardized) {
-                pendingExternalURLs.append(standardized)
+            guard MarkdownFileType.isMarkdownURL(raw) else { continue }
+            let canonical = TextFileCreator.canonicalDestination(raw)
+            if !pendingExternalURLs.contains(canonical) {
+                pendingExternalURLs.append(canonical)
             }
             accepted = true
         }
@@ -257,7 +545,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private func drainPendingExternalURLs() {
         while canStartOperation, !pendingExternalURLs.isEmpty {
             let next = pendingExternalURLs.removeFirst()
-            if let existing = documents.first(where: { $0.url == next }) {
+            if let existing = existingDocument(for: next) {
                 select(existing)
                 continue
             }
@@ -266,9 +554,9 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         }
     }
     func openURL(_ url: URL) {
-        guard !transitionActive, Self.supportedMarkdownExtensions.contains(url.pathExtension.lowercased()) else { return }
+        guard !transitionActive, MarkdownFileType.isMarkdownURL(url) else { return }
         let url = url.standardizedFileURL
-        if let existing = documents.first(where: { $0.url == url }) {
+        if let existing = existingDocument(for: url) {
             select(existing); return
         }
         guard canStartOperation else { return }
@@ -293,6 +581,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             if outcome == .loaded {
                 document.finishOpening()
                 document.textView.string = document.session.text
+                document.scheduleHighlight(immediate: true)
                 document.undoManager.removeAllActions()
                 document.textView.setSelectedRange(NSRange(location: 0, length: 0))
                 document.scrollView.contentView.scroll(to: .zero)
@@ -352,20 +641,9 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         }
     }
     private func rebuildTabs() {
-        for view in tabs.arrangedSubviews { tabs.removeArrangedSubview(view); view.removeFromSuperview() }
-        for (index, document) in documents.enumerated() {
-            let button = NSButton(title: document.displayName, target: self, action: #selector(selectTab(_:)))
-            button.setButtonType(.pushOnPushOff)
-            button.tag = index; button.toolTip = document.url?.path ?? document.displayName
-            let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab")!, target: self, action: #selector(closeTab(_:)))
-            close.isBordered = false
-            close.tag = index
-            close.toolTip = "Close " + document.displayName
-            close.setAccessibilityLabel("Close " + document.displayName)
-            let row = NSStackView(views: [button, close])
-            row.spacing = 2
-            tabs.addArrangedSubview(row)
-        }
+        tabBar.rebuild(count: documents.count, target: self,
+                       selectAction: #selector(selectTab(_:)),
+                       closeAction: #selector(closeTab(_:)))
         updateUI()
     }
     @objc func closeTab(_ sender: NSButton) {
@@ -375,15 +653,114 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         select(document)
         closeDocument(sender)
     }
+    func setViewMode(_ mode: ViewMode) {
+        guard !transitionActive else { return }
+        viewMode = mode
+        editorHost.isHidden = (mode == .reader)
+        reader.view.isHidden = (mode == .source)
+        if mode == .source { reader.suspend() }
+        viewModeControl?.selectedSegment = mode.rawValue
+        documentSplit.adjustSubviews()
+        if mode == .split { documentSplit.setPosition(documentSplit.bounds.width / 2, ofDividerAt: 0) }
+        if mode == .reader { window?.makeFirstResponder(reader.textView) }
+        else { window?.makeFirstResponder(textView) }
+        updateUI()
+        if mode == .split && syncScrollEnabled { syncReaderScrollFromActiveEditor() }
+    }
+    @objc private func viewModeSegmentChanged(_ sender: NSSegmentedControl) {
+        guard let mode = ViewMode(rawValue: sender.selectedSegment) else { return }
+        setViewMode(mode)
+    }
     @objc func toggleReader(_ sender: Any?) {
         guard !transitionActive else { return }
-        readerVisible.toggle()
-        reader.view.isHidden = !readerVisible
-        if !readerVisible { reader.suspend() }
-        readerButton?.state = readerVisible ? .on : .off
-        documentSplit.adjustSubviews()
-        if readerVisible { documentSplit.setPosition(documentSplit.bounds.width / 2, ofDividerAt: 0) }
-        updateUI()
+        setViewMode(viewMode == .source ? .split : .source)
+    }
+    @objc func cycleViewMode(_ sender: Any?) {
+        guard !transitionActive else { return }
+        let next: ViewMode = switch viewMode {
+        case .source: .split
+        case .split: .reader
+        case .reader: .source
+        }
+        setViewMode(next)
+    }
+    @objc func showSourceOnly(_ sender: Any?) { setViewMode(.source) }
+    @objc func showSplitView(_ sender: Any?) { setViewMode(.split) }
+    @objc func showReaderOnly(_ sender: Any?) { setViewMode(.reader) }
+    @objc func toggleSyncScroll(_ sender: Any?) {
+        guard !transitionActive else { return }
+        syncScrollEnabled.toggle()
+        if syncScrollEnabled && viewMode == .split { syncReaderScrollFromActiveEditor() }
+    }
+    private func attachEditorScrollObserver(for document: EditorDocument) {
+        if let editorScrollObserver {
+            NotificationCenter.default.removeObserver(editorScrollObserver)
+            self.editorScrollObserver = nil
+        }
+        document.scrollView.contentView.postsBoundsChangedNotifications = true
+        editorScrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: document.scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncReaderScrollFromActiveEditor()
+            }
+        }
+    }
+    private func topSourceLine(in document: EditorDocument) -> Double? {
+        let visibleY = document.scrollView.contentView.bounds.origin.y
+        if visibleY <= 1 { return 0 }
+        guard let statsIndex else { return nil }
+        return Double(statsIndex.lineIndex(at: document.textView.topVisibleCharacter()))
+    }
+    private func syncReaderScrollFromActiveEditor() {
+        guard viewMode == .split, syncScrollEnabled, !isSyncingEditorScroll, let active else { return }
+        if let line = topSourceLine(in: active) {
+            reader.syncScroll(toSourceLine: line)
+        } else {
+            let maxY = active.textView.bounds.height - active.scrollView.contentView.bounds.height
+            let fraction = maxY > 1 ? min(1, max(0, Double(active.scrollView.contentView.bounds.origin.y / maxY))) : 0
+            reader.syncScroll(fraction: fraction)
+        }
+    }
+    private func syncEditorScroll(toSourceLine targetLine: Double) {
+        guard viewMode == .split, syncScrollEnabled, !isSyncingEditorScroll, let active,
+              let layoutManager = active.textView.layoutManager,
+              let container = active.textView.textContainer else { return }
+        layoutManager.ensureLayout(for: container)
+        let maxY = active.textView.bounds.height - active.scrollView.contentView.bounds.height
+        guard maxY > 1 else { return }
+        guard let length = active.textView.textStorage?.length, length > 0 else { return }
+        let wholeLine = max(0, Int(floor(targetLine)))
+        guard let statsIndex else {
+            syncEditorScroll(fraction: reader.scrollFraction())
+            return
+        }
+        let charIndex = min(statsIndex.start(ofLine: wholeLine), length - 1)
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: charIndex)
+        let rect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        let fractional = targetLine - floor(targetLine)
+        let targetY = min(max(0, rect.origin.y + active.textView.textContainerInset.height + CGFloat(fractional) * rect.height), maxY)
+        if abs(active.scrollView.contentView.bounds.origin.y - targetY) < 1 { return }
+        isSyncingEditorScroll = true
+        active.scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        active.scrollView.reflectScrolledClipView(active.scrollView.contentView)
+        isSyncingEditorScroll = false
+    }
+    private func syncEditorScroll(fraction: Double) {
+        guard viewMode == .split, syncScrollEnabled, !isSyncingEditorScroll, let active else { return }
+        if let container = active.textView.textContainer {
+            active.textView.layoutManager?.ensureLayout(for: container)
+        }
+        let maxY = active.textView.bounds.height - active.scrollView.contentView.bounds.height
+        guard maxY > 1 else { return }
+        let targetY = CGFloat(min(1, max(0, fraction))) * maxY
+        if abs(active.scrollView.contentView.bounds.origin.y - targetY) < 1 { return }
+        isSyncingEditorScroll = true
+        active.scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        active.scrollView.reflectScrolledClipView(active.scrollView.contentView)
+        isSyncingEditorScroll = false
     }
     @objc private func selectTab(_ sender: NSButton) {
         guard documents.indices.contains(sender.tag) else { updateUI(); return }
@@ -404,13 +781,19 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         view.frame = editorHost.bounds
         view.autoresizingMask = [.width, .height]
         editorHost.addSubview(view)
-        window?.makeFirstResponder(textView)
+        document.setWritingLayout(writingLayout)
+        attachEditorScrollObserver(for: document)
+        window?.makeFirstResponder(viewMode == .reader ? reader.textView : textView)
         updateUI()
     }
     private func remove(_ document: EditorDocument, preferred: EditorDocument? = nil) {
         let wasActive = active === document
         documents.removeAll { $0 === document }
         if wasActive {
+            if let editorScrollObserver {
+                NotificationCenter.default.removeObserver(editorScrollObserver)
+                self.editorScrollObserver = nil
+            }
             document.scrollView.removeFromSuperview()
             active = nil; textView = nil
             browser.selectFile(nil)
@@ -479,8 +862,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             let validator = SaveDestinationValidator()
             panel.delegate = validator
             panel.title = "Save Markdown As"
-            panel.message = "Create a new private .md file. Existing files will not be replaced."
-            panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+            panel.message = "Create a new private Markdown file. Existing files will not be replaced."
+            panel.allowedContentTypes = Self.markdownContentTypes
             panel.allowsOtherFileTypes = false
             panel.canCreateDirectories = false
             panel.nameFieldStringValue = document.session.file == nil ? document.displayName + ".md" : document.displayName
@@ -529,11 +912,13 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         guard !transitionActive, let active else { return }
         active.undoManager.undo()
         active.session.edit(active.textView.string)
+        active.scheduleHighlight()
     }
     @objc func redoDocument(_ sender: Any?) {
         guard !transitionActive, let active else { return }
         active.undoManager.redo()
         active.session.edit(active.textView.string)
+        active.scheduleHighlight()
     }
     private func performSave(_ document: EditorDocument) async -> Bool {
         let session = document.session
@@ -626,7 +1011,11 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             .init(title: "Save As…", detail: "Create a new file and follow it in this tab", shortcut: "⇧⌘S", action: #selector(saveAsDocument(_:))),
             .init(title: "Reload from Disk", detail: "Reread the active file; confirm before discarding edits", shortcut: "", action: #selector(reloadDocument(_:))),
             .init(title: "Close Tab", detail: "Close the active tab with unsaved-edit protection", shortcut: "⌘W", action: #selector(closeDocument(_:))),
-            .init(title: readerVisible ? "Hide Markdown Reader" : "Show Markdown Reader", detail: "Toggle rendered Markdown beside the source", shortcut: "", action: #selector(toggleReader(_:))),
+            .init(title: writingLayout ? "Use Full-Width Layout" : "Use Writing Layout", detail: "Toggle centered prose and full-width monospaced source", shortcut: "", action: #selector(toggleWritingLayout(_:))),
+            .init(title: sidebarVisible ? "Hide Sidebar" : "Show Sidebar", detail: "Toggle the workspace file explorer", shortcut: "⌥⌘S", action: #selector(toggleSidebar(_:))),
+            .init(title: readerVisible ? "Hide Markdown Reader" : "Show Markdown Reader", detail: "Toggle rendered Markdown beside the source", shortcut: "⌘\\", action: #selector(toggleReader(_:))),
+            .init(title: "Cycle View Mode (Source / Split / Reader)", detail: "Switch between source, split, and reader-only layouts", shortcut: "⇧⌘R", action: #selector(cycleViewMode(_:))),
+            .init(title: syncScrollEnabled ? "Disable Sync Scroll" : "Enable Sync Scroll", detail: "Keep source editor and reader aligned while scrolling", shortcut: "", action: #selector(toggleSyncScroll(_:))),
             .init(title: "Refresh Explorer", detail: "Refresh folder entries without reloading documents", shortcut: "", action: #selector(refreshFolder(_:))),
             .init(title: "Reveal Recovery Folder", detail: "Locate the active document’s recorded recovery directory", shortcut: "", action: #selector(revealRecoveryFolder(_:))),
             .init(title: "Find in Document", detail: "Search the active editor with the native find bar", shortcut: "⌘F", action: #selector(findDocument(_:)))
@@ -683,8 +1072,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             let result = await worker.value
             if scanToken == token { scanWorker = nil; scanToken = nil }
             guard navigationPalette === palette else { return }
-            let openPaths = Set(documents.compactMap { $0.url?.standardizedFileURL.path })
-            let files = result.files.filter { !openPaths.contains($0.url.standardizedFileURL.path) }.map {
+            let openPaths = Set(documents.compactMap { $0.url.map { TextFileCreator.canonicalDestination($0).path } })
+            let files = result.files.filter { !openPaths.contains(TextFileCreator.canonicalDestination($0.url).path) }.map {
                 NavigationItem(id: "file:" + $0.url.absoluteString, title: $0.url.lastPathComponent, detail: $0.relativePath)
             }
             var status = "\(result.files.count) Markdown files · \(root.lastPathComponent)"
@@ -721,20 +1110,27 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(commandPalette(_:)), #selector(quickOpen(_:)): canStartOperation
-        case #selector(findDocument(_:)): !transitionActive && session.canEdit
-        case #selector(closeDocument(_:)): active != nil && !busy && !transitionActive
-        case #selector(refreshFolder(_:)): canStartOperation && browser.rootURL != nil
-        case #selector(openFolder(_:)), #selector(openDocument(_:)), #selector(newDocument(_:)): canStartOperation
-        case #selector(saveAsDocument(_:)): canStartOperation && session.canSaveAs
-        case #selector(reloadDocument(_:)): canStartOperation && session.file != nil
-        case #selector(revealRecoveryFolder(_:)): canStartOperation && session.recoveryDirectory != nil
-        case #selector(cancelRead(_:)): !transitionActive && readDocument?.session.isLoading == true
-        case #selector(toggleReader(_:)): !transitionActive
-        case #selector(saveDocument(_:)): session.canInvokeSave && !transitionActive && !busy
-        case #selector(undoDocument(_:)): editorUndoManager.canUndo && !transitionActive
-        case #selector(redoDocument(_:)): editorUndoManager.canRedo && !transitionActive
-        default: true
+        case #selector(commandPalette(_:)), #selector(quickOpen(_:)): return canStartOperation
+        case #selector(findDocument(_:)): return !transitionActive && session.canEdit
+        case #selector(closeDocument(_:)): return active != nil && !busy && !transitionActive
+        case #selector(refreshFolder(_:)): return canStartOperation && browser.rootURL != nil
+        case #selector(openFolder(_:)), #selector(openDocument(_:)), #selector(newDocument(_:)): return canStartOperation
+        case #selector(saveAsDocument(_:)): return canStartOperation && session.canSaveAs
+        case #selector(reloadDocument(_:)): return canStartOperation && session.file != nil
+        case #selector(revealRecoveryFolder(_:)): return canStartOperation && session.recoveryDirectory != nil
+        case #selector(cancelRead(_:)): return !transitionActive && readDocument?.session.isLoading == true
+        case #selector(toggleWritingLayout(_:)):
+            menuItem.state = writingLayout ? .on : .off
+            return !transitionActive && active?.textView.hasMarkedText() != true
+        case #selector(toggleSidebar(_:)), #selector(toggleReader(_:)), #selector(cycleViewMode(_:)): return !transitionActive
+        case #selector(showSourceOnly(_:)): menuItem.state = viewMode == .source ? .on : .off; return !transitionActive
+        case #selector(showSplitView(_:)): menuItem.state = viewMode == .split ? .on : .off; return !transitionActive
+        case #selector(showReaderOnly(_:)): menuItem.state = viewMode == .reader ? .on : .off; return !transitionActive
+        case #selector(toggleSyncScroll(_:)): menuItem.state = syncScrollEnabled ? .on : .off; return !transitionActive
+        case #selector(saveDocument(_:)): return session.canInvokeSave && !transitionActive && !busy
+        case #selector(undoDocument(_:)): return editorUndoManager.canUndo && !transitionActive
+        case #selector(redoDocument(_:)): return editorUndoManager.canRedo && !transitionActive
+        default: return true
         }
     }
 }
