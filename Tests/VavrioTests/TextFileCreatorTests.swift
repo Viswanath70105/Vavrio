@@ -111,6 +111,50 @@ struct TextFileCreatorTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: moved.path).count == 1)
         }
     }
+    private func changeFixtureACL(_ url: URL, _ rule: String? = nil) throws {
+        let command = Process()
+        command.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        command.arguments = rule.map { ["+a#", "0", $0, url.path] } ?? ["-N", url.path]
+        try command.run()
+        command.waitUntilExit()
+        try #require(command.terminationStatus == 0)
+    }
+
+    @Test func desktopProtectionAllowsCreationAndReplacement() async throws {
+        try await fixture { (root, url) async throws -> Void in
+            try changeFixtureACL(root, "everyone deny delete")
+            defer { try? changeFixtureACL(root) }
+            try changeFixtureACL(root, "everyone deny writeextattr")
+            let result = await TextFileCreator.create(url, text: "draft", hasUTF8BOM: false)
+            guard case .created(let file, nil) = result else {
+                Issue.record("Creation failed: \(result)"); return
+            }
+            let baseline = try #require(file.saveEligibility.baseline)
+            #expect(baseline.parent.folderDenials.count == 2)
+            guard case .saved = await TextFileWriter.replace(file, with: "edited") else {
+                Issue.record("Replacement failed"); return
+            }
+            let saved = try TextFileReader.read(url)
+            #expect(saved.originalData == Data("edited".utf8))
+            #expect(saved.saveEligibility.baseline?.parent == baseline.parent)
+            try changeFixtureACL(url, "everyone deny writeextattr")
+            #expect(try TextFileReader.read(url).saveEligibility.baseline == nil)
+        }
+    }
+
+    @Test(arguments: ["everyone deny delete,file_inherit", "everyone deny delete_child", "everyone allow read"])
+    func refusesMixedParentRules(rule: String) async throws {
+        try await fixture { (root, url) async throws -> Void in
+            try changeFixtureACL(root, "everyone deny writeextattr")
+            defer { try? changeFixtureACL(root) }
+            try changeFixtureACL(root, rule)
+            guard case .notCreated = await TextFileCreator.create(url, text: "draft", hasUTF8BOM: false) else {
+                Issue.record("Unexpected publication"); return
+            }
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
     @Test(arguments: ["permissions", "acl", "flags"])
     func refusesUnsupportedParents(kind: String) async throws {
         try await fixture { (root, url) async throws -> Void in

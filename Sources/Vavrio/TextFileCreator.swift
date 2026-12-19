@@ -56,9 +56,9 @@ enum TextFileCreator {
         let metadata = try FileMetadata.read(fd)
         guard metadata.flags & ~UInt32(UF_NODUMP | UF_HIDDEN) == 0,
               metadata.mode & 0o7000 == 0 else { throw FileSaveRestriction.flags }
-        guard !(try FileSaveInspection.hasACL(fd)) else { throw FileSaveRestriction.extendedACL }
         return FileParentBaseline(url: url, device: metadata.device, inode: metadata.inode,
-                                  mode: metadata.mode, uid: metadata.uid, gid: metadata.gid, flags: metadata.flags)
+                                  mode: metadata.mode, uid: metadata.uid, gid: metadata.gid, flags: metadata.flags,
+                                  folderDenials: try FileSaveInspection.parentDenials(fd))
     }
     private static func verify(_ url: URL, bytes: Data) throws -> TextFile {
         let file = try TextFileReader.read(url)

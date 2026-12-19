@@ -77,6 +77,7 @@ struct FileParentBaseline: Equatable, Sendable {
     let uid: UInt32
     let gid: UInt32
     let flags: UInt32
+    let folderDenials: [UInt64]
 }
 
 struct FileSaveBaseline: Equatable, Sendable {
@@ -112,6 +113,44 @@ enum FileSaveInspection {
         if status == 0 { return entry != nil }
         if errno == EINVAL { return false } // No first entry in an empty ACL.
         throw FileSaveRestriction.metadataUnavailable
+    }
+
+    static func parentDenials(_ descriptor: Int32) throws -> [UInt64] {
+        guard let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) else {
+            let error = errno
+            _ = try FileMetadata.read(descriptor)
+            if error == ENOENT { return [] }
+            throw FileSaveRestriction.metadataUnavailable
+        }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var rules: [UInt64] = []
+        var entry: acl_entry_t?
+        while true {
+            let index = rules.isEmpty ? ACL_FIRST_ENTRY : ACL_NEXT_ENTRY
+            guard acl_get_entry(acl, Int32(index.rawValue), &entry) == 0 else {
+                if errno == EINVAL { return rules }
+                throw FileSaveRestriction.metadataUnavailable
+            }
+            guard let item = entry else { throw FileSaveRestriction.metadataUnavailable }
+            // macOS protects Desktop itself. Never permit child deletion or inheritance.
+            var tag = ACL_EXTENDED_DENY
+            var flags: acl_flagset_t?
+            var mask: acl_permset_mask_t = 0
+            guard acl_get_tag_type(item, &tag) == 0,
+                  acl_get_flagset_np(UnsafeMutableRawPointer(item), &flags) == 0, let flags,
+                  acl_get_permset_mask_np(item, &mask) == 0,
+                  let principal = acl_get_qualifier(item) else { throw FileSaveRestriction.metadataUnavailable }
+            defer { acl_free(principal) }
+            // The well-known everyone UUID ends in GID 12.
+            let allowed = UInt64(ACL_DELETE.rawValue | ACL_WRITE_EXTATTRIBUTES.rawValue)
+            let inheritance = [ACL_ENTRY_INHERITED, ACL_ENTRY_FILE_INHERIT, ACL_ENTRY_DIRECTORY_INHERIT,
+                               ACL_ENTRY_LIMIT_INHERIT, ACL_ENTRY_ONLY_INHERIT]
+            guard tag == ACL_EXTENDED_DENY, mask != 0, mask & ~allowed == 0,
+                  inheritance.allSatisfy({ acl_get_flag_np(flags, $0) == 0 }),
+                  UUID(uuid: principal.loadUnaligned(as: uuid_t.self)).uuidString == "ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C"
+            else { throw FileSaveRestriction.extendedACL }
+            rules.append(mask)
+        }
     }
 
     static func attributes(_ descriptor: Int32) throws -> [String: Data] {
@@ -157,13 +196,14 @@ enum FileSaveInspection {
         guard parent >= 0 else { throw FileSaveRestriction.metadataUnavailable }
         defer { close(parent) }
         let parentMetadata = try FileMetadata.read(parent)
-        guard !(try hasACL(descriptor)), !(try hasACL(parent)) else { throw FileSaveRestriction.extendedACL }
+        guard !(try hasACL(descriptor)) else { throw FileSaveRestriction.extendedACL }
         let attributes = try attributes(descriptor)
         guard before == (try FileMetadata.read(descriptor)) else { throw FileSaveRestriction.changedDuringRead }
         return FileSaveBaseline(metadata: before, attributes: attributes,
             parent: FileParentBaseline(url: parentURL, device: parentMetadata.device, inode: parentMetadata.inode,
                                        mode: parentMetadata.mode, uid: parentMetadata.uid,
-                                       gid: parentMetadata.gid, flags: parentMetadata.flags))
+                                       gid: parentMetadata.gid, flags: parentMetadata.flags,
+                                       folderDenials: try parentDenials(parent)))
     }
 
     static func eligibility(_ result: Result<FileSaveBaseline, Error>, descriptor: Int32,
