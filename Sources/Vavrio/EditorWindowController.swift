@@ -57,6 +57,17 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         let id: UUID
         let revision: UInt64
     }
+    let outlinePanel = OutlinePanel()
+    private let outlineWorker = OutlineWorker()
+    private var outlineKey: StatsKey?
+    private var outlineTask: Task<Void, Never>?
+    private var selectionTask: Task<Void, Never>?
+    private var outlineWidth: CGFloat = 260
+    private var restoreOutline = false
+    private struct Place: Equatable { let id: UUID; let line: Int; let offset: Int }
+    private var past = [Place]()
+    private var future = [Place]()
+    private var restoringPlace = false
     private var statsKey: StatsKey?
     private var statsIndex: WritingStats.Index?
     private let statsWorker = WritingStatsWorker()
@@ -223,6 +234,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         documentSplit.addArrangedSubview(reader.view)
         reader.view.isHidden = true
         reader.onTopSourceLineChanged = { [weak self] line in
+            if self?.outlinePanel.view.isHidden == false { self?.outlinePanel.follow(Int(line)) }
             self?.syncEditorScroll(toSourceLine: line)
         }
         reader.onScrollFractionChanged = { [weak self] fraction in
@@ -296,6 +308,12 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         workspaceSplit.dividerStyle = .thin
         workspaceSplit.addArrangedSubview(sidebarContainer)
         workspaceSplit.addArrangedSubview(rightPane)
+        workspaceSplit.addArrangedSubview(outlinePanel.view)
+        workspaceSplit.setHoldingPriority(.init(260), forSubviewAt: 2)
+        outlinePanel.jump = { [weak self] line in self?.jump(to: line) }
+        outlinePanel.selectionChanged = { [weak self] in self?.updateSelectionReport() }
+        NotificationCenter.default.addObserver(self, selector: #selector(readerSelectionChanged),
+            name: NSTextView.didChangeSelectionNotification, object: reader.textView)
         // Hold the sidebar steady on window resize, below AppKit's divider-drag priority (490).
         workspaceSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
         workspaceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 1)
@@ -448,6 +466,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         previousLayout = WorkspaceLayout(sidebarWidth: sidebarVisible ? sidebarContainer.frame.width : nil,
                                          toolbarVisible: window.toolbar?.isVisible == true,
                                          mode: viewMode, sourceWidth: editorHost.frame.width)
+        restoreOutline = !outlinePanel.view.isHidden
+        if restoreOutline { setOutline(false) }
         window.toolbar?.isVisible = false
         sidebarVisible = false
         sidebarContainer.isHidden = true
@@ -465,6 +485,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         guard let previous = previousLayout else { return }
         let anchor = active?.textView.topVisibleCharacter()
         previousLayout = nil
+        if restoreOutline { setOutline(true) }
         window?.toolbar?.isVisible = previous.toolbarVisible
         sidebarVisible = previous.sidebarWidth != nil
         sidebarContainer.isHidden = !sidebarVisible
@@ -516,6 +537,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     }
 
     private func updateWritingStats() {
+        defer { updateOutline() }
         guard let active, active.session.canEdit else {
             statsTask?.cancel()
             statsKey = nil
@@ -894,6 +916,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.active?.textView.viewportChanged()
+                if let self, !self.outlinePanel.view.isHidden, let active = self.active, self.viewMode != .reader,
+                   let line = self.topSourceLine(in: active) { self.outlinePanel.follow(Int(line)) }
                 self?.syncReaderScrollFromActiveEditor()
             }
         }
@@ -963,6 +987,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         show(document)
     }
     private func show(_ document: EditorDocument) {
+        if active !== document && !restoringPlace { remember() }
         active?.textView.breakUndoCoalescing()
         for view in editorHost.subviews { view.removeFromSuperview() }
         active = document; textView = document.textView
@@ -980,6 +1005,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private func remove(_ document: EditorDocument, preferred: EditorDocument? = nil) {
         if documents.count == 1 { restoreWorkspace() }
         let wasActive = active === document
+        past.removeAll { $0.id == document.id }
+        future.removeAll { $0.id == document.id }
         documents.removeAll { $0 === document }
         if wasActive {
             if let editorScrollObserver {
@@ -1208,6 +1235,11 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             .init(title: "Toggle Inline Code", detail: "Wrap text in backticks", shortcut: "⌥⌘C", action: #selector(toggleInlineCode(_:))),
             .init(title: "Toggle Strikethrough", detail: "Wrap text in double tildes", shortcut: "⇧⌘X", action: #selector(toggleStrike(_:))),
             .init(title: "Insert Link", detail: "Use selected text as a label or URL", shortcut: "⌘K", action: #selector(insertMarkdownLink(_:))),
+            .init(title: "Toggle Document Outline", detail: "Document navigation", shortcut: "⌥⌘O", action: #selector(toggleOutline(_:))),
+            .init(title: "Go to Heading…", detail: "Document navigation", shortcut: "⌘R", action: #selector(goToHeading(_:))),
+            .init(title: "Go to Line…", detail: "Document navigation", shortcut: "⌃G", action: #selector(goToLine(_:))),
+            .init(title: "Back", detail: "Document navigation", shortcut: "⌃−", action: #selector(navigateBack(_:))),
+            .init(title: "Forward", detail: "Document navigation", shortcut: "⌃⇧−", action: #selector(navigateForward(_:))),
             .init(title: "Writing Settings…", detail: "Font, size, column width and line spacing", shortcut: "⌘,", action: #selector(showWritingSettings(_:))),
             .init(title: writingLayout ? "Use Full-Width Layout" : "Use Writing Layout", detail: "Toggle centered prose and full-width monospaced source", shortcut: "", action: #selector(toggleWritingLayout(_:))),
             .init(title: distractionFree ? "Exit Distraction-Free Mode" : "Enter Distraction-Free Mode", detail: "Hide the workspace while writing", shortcut: "⇧⌘D", action: #selector(toggleDistractionFree(_:))),
@@ -1333,6 +1365,13 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             let checked = menuItem.action == #selector(toggleParagraphFocus(_:)) ? paragraphFocus : typewriterScrolling
             menuItem.state = checked ? .on : .off
             return !transitionActive && viewMode != .reader && session.canEdit
+        case #selector(toggleOutline(_:)):
+            menuItem.state = outlinePanel.view.isHidden ? .off : .on
+            return !transitionActive && !distractionFree
+        case #selector(goToHeading(_:)): return canJump && !distractionFree
+        case #selector(goToLine(_:)): return canJump && statsIndex != nil
+        case #selector(navigateBack(_:)): return canJump && !past.isEmpty
+        case #selector(navigateForward(_:)): return canJump && !future.isEmpty
         case #selector(toggleSidebar(_:)): return !transitionActive && !distractionFree
         case #selector(toggleReader(_:)), #selector(cycleViewMode(_:)): return !transitionActive
         case #selector(showSourceOnly(_:)): menuItem.state = viewMode == .source ? .on : .off; return !transitionActive
@@ -1343,6 +1382,172 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         case #selector(undoDocument(_:)): return editorUndoManager.canUndo && !transitionActive
         case #selector(redoDocument(_:)): return editorUndoManager.canRedo && !transitionActive
         default: return true
+        }
+    }
+}
+
+extension EditorWindowController {
+    private var canJump: Bool {
+        canStartOperation && active?.session.canEdit == true && active?.textView.hasMarkedText() == false
+    }
+
+    private func setOutline(_ visible: Bool) {
+        guard outlinePanel.view.isHidden == visible else { return }
+        if !visible { outlineWidth = outlinePanel.view.frame.width }
+        outlinePanel.view.isHidden = !visible
+        workspaceSplit.adjustSubviews()
+        if visible {
+            workspaceSplit.setPosition(workspaceSplit.bounds.width - outlineWidth, ofDividerAt: 1)
+        }
+        updateOutline()
+    }
+
+    @objc func toggleOutline(_ sender: Any?) {
+        guard !transitionActive, !distractionFree else { return }
+        setOutline(outlinePanel.view.isHidden)
+    }
+
+    @objc func goToHeading(_ sender: Any?) {
+        guard canJump, !distractionFree else { return }
+        setOutline(true)
+        outlinePanel.mode.selectedSegment = 0
+        outlinePanel.changeMode()
+        window?.makeFirstResponder(outlinePanel.search)
+        outlinePanel.search.selectText(nil)
+    }
+
+    private func updateOutline() {
+        guard !outlinePanel.view.isHidden, let active, let key = statsKey else {
+            outlineTask?.cancel()
+            selectionTask?.cancel()
+            if outlineKey != nil { outlinePanel.set(nil, for: nil) }
+            outlineKey = nil
+            return
+        }
+        if outlineKey != key {
+            outlineKey = key
+            outlineTask?.cancel()
+            outlinePanel.set(nil, for: active)
+            let source = active.session.text
+            outlineTask = Task { [weak self, outlineWorker] in
+                do {
+                    try await Task.sleep(for: .milliseconds(160))
+                    let model = try await outlineWorker.analyze(source)
+                    guard let self, !Task.isCancelled, outlineKey == key else { return }
+                    outlinePanel.set(model, for: self.active)
+                    followPosition()
+                } catch { return }
+            }
+        }
+        followPosition()
+        updateSelectionReport()
+    }
+
+    private func followPosition() {
+        if let place { outlinePanel.follow(place.line) }
+    }
+
+    @objc private func readerSelectionChanged() {
+        if readerVisible { updateSelectionReport() }
+    }
+
+    private func updateSelectionReport() {
+        selectionTask?.cancel()
+        guard !outlinePanel.view.isHidden, outlinePanel.showsStats, let active else { return }
+        let view = viewMode == .reader || (readerVisible && window?.firstResponder === reader.textView)
+            ? reader.textView : active.textView
+        let range = view.selectedRange()
+        outlinePanel.selection = ""
+        guard range.length > 0 else { return }
+        selectionTask = Task { [weak self, weak view, outlineWorker] in
+            do {
+                try await Task.sleep(for: .milliseconds(130))
+                guard let view, view.selectedRange() == range, let storage = view.textStorage,
+                      NSMaxRange(range) <= storage.length else { return }
+                let source = storage.attributedSubstring(from: range).string
+                let result = try await outlineWorker.analyze(source)
+                guard !Task.isCancelled else { return }
+                self?.outlinePanel.selection = "\n\nSELECTION\n\n" + result.summary
+            } catch { return }
+        }
+    }
+
+    private var place: Place? {
+        guard let active, active.session.canEdit else { return nil }
+        if viewMode == .reader, let line = reader.topSourceLine() {
+            return Place(id: active.id, line: Int(line), offset: 0)
+        }
+        let location = active.textView.selectedRange().location
+        let line = statsIndex?.lineIndex(at: location) ?? 0
+        return Place(id: active.id, line: line, offset: location - (statsIndex?.start(ofLine: line) ?? 0))
+    }
+
+    private func remember() {
+        guard let place else { return }
+        if past.last != place { past.append(place) }
+        if past.count > 100 { past.removeFirst() }
+        future.removeAll()
+    }
+
+    func jump(to line: Int) {
+        guard canJump, let active, let statsIndex, (0..<statsIndex.lineCount).contains(line) else { return }
+        if place?.line != line || place?.offset != 0 { remember() }
+        move(to: Place(id: active.id, line: line, offset: 0), index: statsIndex)
+    }
+
+    private func move(to target: Place, index: WritingStats.Index) {
+        guard let active else { return }
+        let view = active.textView
+        let line = min(target.line, index.lineCount - 1)
+        let source = view.string as NSString
+        var location = min(source.length, index.start(ofLine: line) + target.offset)
+        if location < source.length { location = source.rangeOfComposedCharacterSequence(at: location).location }
+        let range = NSRange(location: location, length: 0)
+        view.setSelectedRange(range)
+        if viewMode != .reader { view.scrollRangeToVisible(range) }
+        if readerVisible { reader.navigate(to: line) }
+        outlinePanel.follow(line)
+        window?.makeFirstResponder(viewMode == .reader ? reader.textView : view)
+    }
+
+    @objc func navigateBack(_ sender: Any?) { traverse(back: true) }
+    @objc func navigateForward(_ sender: Any?) { traverse(back: false) }
+
+    private func traverse(back: Bool) {
+        guard canJump, let here = place, let target = back ? past.last : future.last,
+              let doc = documents.first(where: { $0.id == target.id }), doc.session.canEdit else { return }
+        if back { past.removeLast(); future.append(here) }
+        else { future.removeLast(); past.append(here) }
+        restoringPlace = true
+        defer { restoringPlace = false }
+        if active !== doc { select(doc) }
+        move(to: target, index: statsIndex ?? WritingStats.Index(doc.session.text))
+    }
+
+    @objc func goToLine(_ sender: Any?) {
+        guard canJump, let window, let statsIndex else { return }
+        let alert = NSAlert()
+        alert.messageText = "Go to Line"
+        alert.informativeText = "Enter a line from 1 to \(statsIndex.lineCount)."
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        input.stringValue = String((place?.line ?? 0) + 1)
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+        alert.addButton(withTitle: "Go")
+        alert.addButton(withTitle: "Cancel")
+        transitionActive = true
+        updateUI()
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.transitionActive = false
+            self.updateUI()
+            guard response == .alertFirstButtonReturn else { return }
+            guard let number = Int(input.stringValue), (1...statsIndex.lineCount).contains(number) else {
+                NSSound.beep()
+                self.goToLine(nil)
+                return
+            }
+            self.jump(to: number - 1)
         }
     }
 }

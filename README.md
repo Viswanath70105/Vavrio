@@ -5,6 +5,16 @@ Create or open Markdown files in tabs, edit independently, and read common Markd
 
 ## Usage
 
+### Document navigation and statistics
+
+Use Navigate → Toggle Document Outline (⌥⌘O) to resize or hide the right panel. ⌘R focuses the heading filter. Click a result or press Return for the first match. The outline uses Reader’s H1–H6 syntax, including unsaved edits. Folded headings are remembered per open tab by level, title and occurrence. Filtering includes hidden descendants. Counts include each heading and its subsections.
+
+Control-G jumps to a one-based line. Control-minus and Control-Shift-minus move back and forward across jumps and open tabs. History keeps up to 100 locations in memory. Edits can shift saved line positions. Reader positions are approximate and subject to its preview limit.
+
+Choose Statistics for the full document and current selection. Word and sentence counts use Foundation segmentation on Markdown prose, including heading titles, link labels and table cells. Inline code, fenced code and link destinations are excluded. List items and quote blocks count as paragraphs. Characters count source graphemes with and without whitespace. Selections are analyzed as independent snippets, so partial markup or rendered Reader selections can differ from source. Estimates use 220 words/min reading and 140 speaking. The compact status bar retains its whitespace-based source count and 200 words/min estimate. Analysis runs off the main thread while the panel is open. Large files may take longer to update.
+
+### Workspace commands
+
 - Quick Open: ⌘P. Search open tabs and Markdown filenames/paths under the current folder; use arrows and Return to select, Escape to cancel.
 - Command Palette: ⇧⌘P. Search workspace commands, with shortcuts and availability shown. Commands use the same save/recovery gates as menus. New queries select the highest-ranked available result; background updates preserve your selection. Return/Escape also work after clicking the result list.
 - Find: ⌘F. Open the native editor find bar; ⌘G / ⇧⌘G find next/previous.
@@ -76,7 +86,9 @@ git diff --check
 
 On a healthy toolchain, omit the environment override and packaging workaround flag.
 Packaging produces a fresh ad-hoc-signed development bundle under `.build/app-packages`.
-It does not install or launch the app. Applications replacement requires authorization and a manual quit.
+It does not install or launch the app. About Vavrio shows version, local build number, UTC build date and Git revision with a copy button. Packaging reserves numbers starting at 12 under .build/build-numbers. Deleting that folder resets the local sequence. A dirty suffix indicates uncommitted changes.
+
+Run `/usr/bin/python3 Scripts/refresh-app.py "<packaged app path>"` to verify the package and existing Applications copy. Only after explicit authorization and a confirmed manual quit, append `--install-after-confirmed-quit`. The script checks the process, app identity and signatures, stages a verified copy, exchanges it atomically on the same volume and checks both bundles against their original file hashes. The old app remains in the printed .build/app-backups folder. Preserve this directory when cleaning build output.
 This is not a notarized public distribution or automatic updater.
 
 ## File behavior and limitations

@@ -50,9 +50,18 @@ final class MarkdownReader {
         }
     }
 
+    private var pendingLine: Int?
+    private var rendering = false
+    func navigate(to line: Int) {
+        if rendering { pendingLine = line }
+        else { syncScroll(toSourceLine: Double(line)) }
+    }
+
     func update(_ source: String) {
         guard source != lastText else { return }
         lastText = source
+        rendering = true
+        pendingLine = nil
         work?.cancel()
         work = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -80,6 +89,8 @@ final class MarkdownReader {
             view.contentView.scroll(to: clamped)
             view.reflectScrolledClipView(view.contentView)
             isSyncingScroll = false
+            rendering = false
+            if let pendingLine { navigate(to: pendingLine); self.pendingLine = nil }
         }
     }
 
@@ -149,7 +160,7 @@ final class MarkdownReader {
         scrollToY(min(max(0, targetY), maxY))
     }
 
-    private func topSourceLine() -> Double? {
+    func topSourceLine() -> Double? {
         guard !anchors.isEmpty,
               let layoutManager = textView.layoutManager else { return nil }
         let visibleY = view.contentView.bounds.origin.y

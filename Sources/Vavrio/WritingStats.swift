@@ -69,6 +69,7 @@ struct WritingStats: Equatable, Sendable {
             return low
         }
 
+        var lineCount: Int { lineStarts.count }
         func start(ofLine index: Int) -> Int {
             lineStarts[min(max(0, index), lineStarts.count - 1)]
         }

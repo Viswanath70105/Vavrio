@@ -52,10 +52,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         editor.requestApplicationTermination { sender.reply(toApplicationShouldTerminate: $0) }
     }
+    @objc private func about(_ sender: Any?) {
+        let info = Bundle.main.infoDictionary ?? [:]
+        func value(_ key: String) -> String { info[key] as? String ?? "unpackaged" }
+        let details = """
+        Version \(value("CFBundleShortVersionString")) · Build \(value("CFBundleVersion"))
+        Built \(value("VavrioBuildDate"))
+        Git \(value("VavrioCommit"))
+        """
+        let alert = NSAlert()
+        alert.messageText = "Vavrio"
+        alert.informativeText = details
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Copy Build Info")
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("Vavrio " + details, forType: .string)
+        }
+    }
+
     func configureMenu() {
         let menuBar = NSMenu()
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "Vavrio")
+        applicationMenu.addItem(withTitle: "About Vavrio", action: #selector(about(_:)), keyEquivalent: "").target = self
+        applicationMenu.addItem(.separator())
         let settings = applicationMenu.addItem(withTitle: "Writing Settings…", action: #selector(EditorWindowController.showWritingSettings(_:)), keyEquivalent: ",")
         settings.target = editor
         applicationMenu.addItem(.separator())
@@ -155,6 +176,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let navigate = NSMenu(title: "Navigate")
         let quick = navigate.addItem(withTitle: "Quick Open…", action: #selector(EditorWindowController.quickOpen(_:)), keyEquivalent: "p")
         quick.target = editor
+        let toggleOutlineItem = navigate.addItem(withTitle: "Toggle Document Outline", action: #selector(EditorWindowController.toggleOutline(_:)), keyEquivalent: "o")
+        toggleOutlineItem.target = editor
+        toggleOutlineItem.keyEquivalentModifierMask = [.option, .command]
+        let goToHeadingItem = navigate.addItem(withTitle: "Go to Heading…", action: #selector(EditorWindowController.goToHeading(_:)), keyEquivalent: "r")
+        goToHeadingItem.target = editor
+        goToHeadingItem.keyEquivalentModifierMask = [.command]
+        let goToLineItem = navigate.addItem(withTitle: "Go to Line…", action: #selector(EditorWindowController.goToLine(_:)), keyEquivalent: "g")
+        goToLineItem.target = editor
+        goToLineItem.keyEquivalentModifierMask = [.control]
+        let navigateBackItem = navigate.addItem(withTitle: "Back", action: #selector(EditorWindowController.navigateBack(_:)), keyEquivalent: "-")
+        navigateBackItem.target = editor
+        navigateBackItem.keyEquivalentModifierMask = [.control]
+        let navigateForwardItem = navigate.addItem(withTitle: "Forward", action: #selector(EditorWindowController.navigateForward(_:)), keyEquivalent: "-")
+        navigateForwardItem.target = editor
+        navigateForwardItem.keyEquivalentModifierMask = [.control, .shift]
+
         let commands = navigate.addItem(withTitle: "Command Palette…", action: #selector(EditorWindowController.commandPalette(_:)), keyEquivalent: "p")
         commands.target = editor; commands.keyEquivalentModifierMask = [.command, .shift]
         navigateItem.submenu = navigate; menuBar.addItem(navigateItem)

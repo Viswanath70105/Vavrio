@@ -38,6 +38,21 @@ iconset="$package_directory/Vavrio.iconset"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$iconset"
 
 cp "$plist_source" "$bundle/Contents/Info.plist"
+plist="$bundle/Contents/Info.plist"
+commit=$(git -C "$repository_root" rev-parse --short HEAD)
+if [ -n "$(git -C "$repository_root" status --porcelain)" ]; then commit="$commit-dirty"; fi
+numbers="$repository_root/.build/build-numbers"
+mkdir -p "$numbers"
+number=$(ls -1 "$numbers" | grep -E '^[0-9]+$' | sort -n | tail -1)
+number=$((${number:-11} + 1))
+while ! mkdir "$numbers/$number" 2>/dev/null; do
+    test -d "$numbers/$number" || exit 1
+    number=$((number + 1))
+done
+/usr/bin/plutil -replace CFBundleVersion -string "$number" "$plist"
+/usr/bin/plutil -insert VavrioCommit -string "$commit" "$plist"
+/usr/bin/plutil -insert VavrioBuildDate -string "$(date -u +%FT%TZ)" "$plist"
+echo "Vavrio build $number ($commit)"
 cp "$repository_root/.build/debug/Vavrio" "$bundle/Contents/MacOS/Vavrio"
 chmod 755 "$bundle/Contents/MacOS/Vavrio"
 

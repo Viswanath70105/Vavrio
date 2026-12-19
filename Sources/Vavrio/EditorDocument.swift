@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class EditorDocument: NSObject, NSTextStorageDelegate {
     let id = UUID()
+    var foldedHeadings = Set<String>()
     private var openingURL: URL?
     let session: DocumentSession
     var url: URL? { session.file?.url ?? openingURL }
