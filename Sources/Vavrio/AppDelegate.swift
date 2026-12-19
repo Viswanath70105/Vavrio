@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let editor = EditorWindowController()
+    let editor = EditorWindowController(preferenceStore: .standard)
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSAppleEventManager.shared().setEventHandler(
             self,
@@ -56,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menuBar = NSMenu()
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "Vavrio")
+        let settings = applicationMenu.addItem(withTitle: "Writing Settings…", action: #selector(EditorWindowController.showWritingSettings(_:)), keyEquivalent: ",")
+        settings.target = editor
+        applicationMenu.addItem(.separator())
         applicationMenu.addItem(withTitle: "Quit Vavrio", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         applicationItem.submenu = applicationMenu; menuBar.addItem(applicationItem)
         let fileItem = NSMenuItem()

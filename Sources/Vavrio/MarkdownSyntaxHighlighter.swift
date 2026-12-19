@@ -5,7 +5,6 @@ import AppKit
 @MainActor
 enum MarkdownSyntaxHighlighter {
     static let baseFont = NSFont.systemFont(ofSize: 16)
-    private static let codeFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
     static let highlightCharacterLimit = 120_000
 
     private static let baseParagraphStyle: NSParagraphStyle = {
@@ -32,9 +31,14 @@ enum MarkdownSyntaxHighlighter {
     @discardableResult
     static func highlight(_ textView: WritingTextView, lines: NSRange? = nil, resetBase: Bool = false) -> Bool {
         guard let storage = textView.textStorage else { return false }
-        let baseFont = textView.usesWritingLayout ? Self.baseFont : codeFont
+        let preferences = textView.preferences
+        let codeFont = preferences.codeFont
+        let baseFont = textView.usesWritingLayout ? preferences.font() : codeFont
         var attributes = baseTypingAttributes
         attributes[.font] = baseFont
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = CGFloat(preferences.spacing)
+        attributes[.paragraphStyle] = style
         textView.typingAttributes = attributes
         guard storage.length > 0 else { return true }
 
@@ -98,9 +102,9 @@ enum MarkdownSyntaxHighlighter {
                 let sizes: [CGFloat] = textView.usesWritingLayout
                     ? [24, 20, 18, 17, 16, 16] : [18, 16, 15, 14.5, 14, 14]
                 let weight: NSFont.Weight = hashes <= 2 ? .bold : .semibold
-                let size = sizes[hashes - 1]
+                let size = sizes[hashes - 1] + CGFloat(preferences.size - 16)
                 let headingFont = textView.usesWritingLayout
-                    ? NSFont.systemFont(ofSize: size, weight: weight)
+                    ? preferences.font(offset: size - CGFloat(preferences.size), weight: weight)
                     : NSFont.monospacedSystemFont(ofSize: size, weight: weight)
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineSpacing = 2
@@ -109,7 +113,7 @@ enum MarkdownSyntaxHighlighter {
                 if let hashRange = rangeOfPrefix(in: fullText, lineRange: clippedRange, prefixLength: hashes + 1) {
                     storage.addAttribute(.foregroundColor, value: syntaxColor, range: hashRange)
                 }
-                applyInline(in: storage, line: rawLine, offset: position, baseFont: headingFont, syntaxColor: syntaxColor, codeBG: codeBG)
+                applyInline(in: storage, line: rawLine, offset: position, codeFont: codeFont, baseFont: headingFont, syntaxColor: syntaxColor, codeBG: codeBG)
                 position = NSMaxRange(lineRange)
                 continue
             }
@@ -134,7 +138,7 @@ enum MarkdownSyntaxHighlighter {
                 if markerRange.length > 0 {
                     storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor.withAlphaComponent(0.75), range: markerRange)
                 }
-                applyInline(in: storage, line: rawLine, offset: position, baseFont: baseFont, syntaxColor: syntaxColor, codeBG: codeBG)
+                applyInline(in: storage, line: rawLine, offset: position, codeFont: codeFont, baseFont: baseFont, syntaxColor: syntaxColor, codeBG: codeBG)
                 position = NSMaxRange(lineRange)
                 continue
             }
@@ -157,7 +161,7 @@ enum MarkdownSyntaxHighlighter {
                     storage.addAttribute(.foregroundColor, value: checkedTask ? NSColor.systemGreen : NSColor.controlAccentColor.withAlphaComponent(0.8), range: markerRange)
                 }
                 if textView.usesWritingLayout {
-                    indentContinuation(storage, line: clippedRange, prefix: lineNoNewline.prefix(leadingSpaces + markerLen))
+                    indentContinuation(storage, font: baseFont, spacing: style.lineSpacing, line: clippedRange, prefix: lineNoNewline.prefix(leadingSpaces + markerLen))
                 }
                 if checkedTask {
                     let bodyStart = NSMaxRange(markerRange)
@@ -169,7 +173,7 @@ enum MarkdownSyntaxHighlighter {
                         ], range: NSRange(location: bodyStart, length: bodyLen))
                     }
                 }
-                applyInline(in: storage, line: rawLine, offset: position, baseFont: baseFont, syntaxColor: syntaxColor, codeBG: codeBG)
+                applyInline(in: storage, line: rawLine, offset: position, codeFont: codeFont, baseFont: baseFont, syntaxColor: syntaxColor, codeBG: codeBG)
                 position = NSMaxRange(lineRange)
                 continue
             }
@@ -180,7 +184,7 @@ enum MarkdownSyntaxHighlighter {
                 if afterDigits.hasPrefix(". ") || afterDigits.hasPrefix(") ") {
                     let markerLen = digits.count + 2
                     if textView.usesWritingLayout {
-                        indentContinuation(storage, line: clippedRange, prefix: lineNoNewline.prefix(leadingSpaces + markerLen))
+                        indentContinuation(storage, font: baseFont, spacing: style.lineSpacing, line: clippedRange, prefix: lineNoNewline.prefix(leadingSpaces + markerLen))
                     }
                     let markerRange = NSRange(location: clippedRange.location + leadingSpaces, length: min(markerLen, clippedRange.length - leadingSpaces))
                     if markerRange.length > 0 {
@@ -189,7 +193,7 @@ enum MarkdownSyntaxHighlighter {
                 }
             }
 
-            applyInline(in: storage, line: rawLine, offset: position, baseFont: baseFont, syntaxColor: syntaxColor, codeBG: codeBG)
+            applyInline(in: storage, line: rawLine, offset: position, codeFont: codeFont, baseFont: baseFont, syntaxColor: syntaxColor, codeBG: codeBG)
             position = NSMaxRange(lineRange)
         }
 
@@ -205,16 +209,16 @@ enum MarkdownSyntaxHighlighter {
         return len > 0 ? NSRange(location: start, length: len) : nil
     }
 
-    private static func indentContinuation(_ storage: NSTextStorage, line: NSRange, prefix: Substring) {
+    private static func indentContinuation(_ storage: NSTextStorage, font: NSFont, spacing: CGFloat, line: NSRange, prefix: Substring) {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 5
+        paragraph.lineSpacing = spacing
         paragraph.paragraphSpacing = 2
-        paragraph.headIndent = min(80, (String(prefix) as NSString).size(withAttributes: [.font: baseFont]).width)
+        paragraph.headIndent = min(80, (String(prefix) as NSString).size(withAttributes: [.font: font]).width)
         storage.addAttribute(.paragraphStyle, value: paragraph, range: line)
     }
 
     private static func applyInline(in storage: NSTextStorage, line: String, offset: Int,
-                                    baseFont: NSFont, syntaxColor: NSColor, codeBG: NSColor) {
+                                    codeFont: NSFont, baseFont: NSFont, syntaxColor: NSColor, codeBG: NSColor) {
         // Match just this line. Bridging the whole document for each expression is expensive.
         let range = NSRange(location: 0, length: line.utf16.count)
         let emphasis = line.contains("*") || line.contains("_")

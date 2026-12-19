@@ -33,8 +33,8 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
         }
     }
 
-    func setWritingLayout(_ enabled: Bool) {
-        textView.setWritingLayout(enabled) { scheduleHighlight(immediate: true) }
+    func apply(_ preferences: WritingPreferences) {
+        textView.apply(preferences) { scheduleHighlight(immediate: true) }
     }
 
     func scheduleHighlight(immediate: Bool = false) {

@@ -3,7 +3,8 @@ import AppKit
 /// Keep the view and its scroller full width. Only the text container gets margins.
 @MainActor
 final class WritingTextView: NSTextView {
-    private(set) var usesWritingLayout = true
+    private(set) var preferences = WritingPreferences()
+    var usesWritingLayout: Bool { preferences.centered }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -13,7 +14,7 @@ final class WritingTextView: NSTextView {
     func updateMargins() {
         let width = bounds.width
         let gutter = min(28, floor(width / 24))
-        let margin = usesWritingLayout ? max(gutter, floor((width - 690) / 2)) : gutter
+        let margin = usesWritingLayout ? max(gutter, floor((width - CGFloat(preferences.width) - 10) / 2)) : gutter
         let inset = NSSize(width: margin, height: 30)
         if textContainerInset != inset { textContainerInset = inset }
     }
@@ -26,10 +27,10 @@ final class WritingTextView: NSTextView {
         return min(index, length - 1)
     }
 
-    func setWritingLayout(_ enabled: Bool, restyle: () -> Void = {}) {
-        guard enabled != usesWritingLayout else { return }
+    func apply(_ value: WritingPreferences, restyle: () -> Void = {}) {
+        guard value != preferences else { return }
         let anchor = visibleRect.minY > 0 ? topVisibleCharacter() : nil
-        usesWritingLayout = enabled
+        preferences = value
         updateMargins()
         restyle()
         // Keep the same passage at the top when paragraphs rewrap.

@@ -67,7 +67,7 @@ final class MarkdownReader {
             guard !Task.isCancelled, let self else { return }
 
             let origin = view.contentView.bounds.origin
-            let (rendered, blockAnchors) = Self.renderDocument(parsed, truncated: truncated)
+            let (rendered, blockAnchors) = Self.renderDocument(parsed, truncated: truncated, preferences: textView.preferences)
             anchors = blockAnchors
             totalSourceLines = max(1, parsed.totalLines)
             isSyncingScroll = true
@@ -219,11 +219,14 @@ final class MarkdownReader {
         return renderDocument(parsed, truncated: truncated).attributed
     }
 
-    static func renderDocument(_ document: ParsedMarkdownDocument, truncated: Bool = false) -> (attributed: NSAttributedString, anchors: [BlockAnchor]) {
+    static func renderDocument(_ document: ParsedMarkdownDocument, truncated: Bool = false,
+                               preferences: WritingPreferences = WritingPreferences()) -> (attributed: NSAttributedString, anchors: [BlockAnchor]) {
         let output = NSMutableAttributedString(string: "")
         var anchors: [BlockAnchor] = []
         anchors.reserveCapacity(document.blocks.count)
         let inlineCache = document.inlineCache
+        let prose = preferences.font(offset: -1)
+        let lineSpacing = max(0, CGFloat(preferences.spacing) - 1.5)
 
         var previousWasEmpty = false
         for block in document.blocks {
@@ -253,7 +256,7 @@ final class MarkdownReader {
                 let clamped = min(max(level, 1), 6)
                 let size = sizes[clamped - 1]
                 let weight: NSFont.Weight = clamped <= 2 ? .bold : .semibold
-                let font = NSFont.systemFont(ofSize: size, weight: weight)
+                let font = preferences.font(offset: size - 16, weight: weight)
                 let color: NSColor = clamped == 6 ? .secondaryLabelColor : .labelColor
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.paragraphSpacingBefore = clamped <= 2 ? 16 : 12
@@ -265,26 +268,26 @@ final class MarkdownReader {
                 ]))
 
             case .paragraph(let text, _):
-                let font = NSFont.systemFont(ofSize: 15)
+                let font = prose
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.paragraphSpacing = 8
-                paragraph.lineSpacing = 3.5
+                paragraph.lineSpacing = lineSpacing
                 appendInline(text, cache: inlineCache, to: output, font: font, color: .labelColor, paragraph: paragraph)
                 output.append(NSAttributedString(string: "\n", attributes: [
                     .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph
                 ]))
 
             case .blockquote(let depth, let text, _):
-                let font = NSFont.systemFont(ofSize: 15)
+                let font = prose
                 let indent = CGFloat(depth) * 16
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.paragraphSpacing = 6
-                paragraph.lineSpacing = 3
+                paragraph.lineSpacing = lineSpacing
                 paragraph.firstLineHeadIndent = indent
                 paragraph.headIndent = indent + 14
                 let bars = String(repeating: "▎ ", count: depth)
                 output.append(NSAttributedString(string: bars, attributes: [
-                    .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
+                    .font: preferences.font(offset: -1, weight: .semibold),
                     .foregroundColor: NSColor.controlAccentColor.withAlphaComponent(0.65),
                     .paragraphStyle: paragraph
                 ]))
@@ -294,11 +297,11 @@ final class MarkdownReader {
                 ]))
 
             case .listItem(let kind, let indentLevel, let text, _):
-                let font = NSFont.systemFont(ofSize: 15)
+                let font = prose
                 let baseIndent = CGFloat(indentLevel) * 20
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.paragraphSpacing = 5
-                paragraph.lineSpacing = 3
+                paragraph.lineSpacing = lineSpacing
                 paragraph.firstLineHeadIndent = baseIndent
                 paragraph.headIndent = baseIndent + 20
 
@@ -343,7 +346,7 @@ final class MarkdownReader {
                 ]))
 
             case .codeBlock(let language, let lines, _):
-                let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+                let codeFont = preferences.codeFont
                 let bg = NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
                 if let language, !language.isEmpty {
                     let headerStyle = NSMutableParagraphStyle()

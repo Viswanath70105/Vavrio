@@ -25,7 +25,9 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private let documentSplit = NSSplitView()
     private(set) var viewMode: ViewMode = .source
     private(set) var sidebarVisible = true
-    private(set) var writingLayout = true
+    private let preferenceStore: UserDefaults?
+    private(set) var preferences: WritingPreferences
+    var writingLayout: Bool { preferences.centered }
     private var readerVisible: Bool { viewMode != .source }
     private(set) var syncScrollEnabled = true
     private var viewModeControl: NSSegmentedControl?
@@ -85,7 +87,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
     private let chooseDestination: (@MainActor (EditorDocument) async -> URL?)?
     private let createFile: @Sendable (URL, String, Bool) async -> FileCreationResult
     private let presentAlert: (@MainActor (String, String) async -> Void)?
-    init(decision: (@MainActor (EditorDocument) async -> UnsavedDecision)? = nil,
+    init(preferenceStore: UserDefaults? = nil,
+         decision: (@MainActor (EditorDocument) async -> UnsavedDecision)? = nil,
          read: @escaping @Sendable (URL) throws -> TextFile = TextFileReader.read,
          readTimeout: Duration = .seconds(10),
          reloadDecision: (@MainActor (EditorDocument) async -> Bool)? = nil,
@@ -95,12 +98,15 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
          createFile: @escaping @Sendable (URL, String, Bool) async -> FileCreationResult = {
              await TextFileCreator.create($0, text: $1, hasUTF8BOM: $2)
          }) {
+        self.preferenceStore = preferenceStore
+        preferences = WritingPreferences.load(from: preferenceStore)
         self.decision = decision
         self.scanFiles = scanFiles
         self.chooseDestination = chooseDestination; self.createFile = createFile
         self.read = read; self.readTimeout = readTimeout
         self.reloadDecision = reloadDecision; self.presentAlert = presentAlert
         super.init(window: nil)
+        reader.textView.apply(preferences)
         configureWindow(show: false)
     }
     required init?(coder: NSCoder) { fatalError("Use init(decision:)") }
@@ -364,12 +370,49 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
 
     @objc func toggleWritingLayout(_ sender: Any?) {
         guard !transitionActive, active?.textView.hasMarkedText() != true else { return }
-        writingLayout.toggle()
+        var next = preferences
+        next.centered.toggle()
+        applyPreferences(next)
+    }
+
+    func applyPreferences(_ value: WritingPreferences) {
+        guard !transitionActive, active?.textView.hasMarkedText() != true else { return }
+        let next = value.bounded
+        guard next != preferences else { return }
+        let reformatReader = preferences.family != next.family || preferences.size != next.size
+            || preferences.spacing != next.spacing
+        preferences = next
+        preferences.save(to: preferenceStore)
         isSyncingEditorScroll = true
-        active?.setWritingLayout(writingLayout)
-        reader.textView.setWritingLayout(writingLayout)
+        active?.apply(preferences)
+        reader.textView.apply(preferences)
+        if reformatReader && readerVisible && active != nil {
+            reader.suspend()
+            reader.update(session.text)
+        }
         isSyncingEditorScroll = false
         syncReaderScrollFromActiveEditor()
+    }
+
+    @objc func showWritingSettings(_ sender: Any?) {
+        guard canStartOperation, let window, active?.textView.hasMarkedText() != true else { return }
+        transitionActive = true
+        updateUI()
+        let sheet = WritingPreferencesSheet(preferences)
+        let alert = NSAlert()
+        alert.messageText = "Writing Settings"
+        alert.informativeText = "Choose how documents appear in Vavrio. Your Markdown stays unchanged."
+        alert.accessoryView = sheet
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.transitionActive = false
+            if response == .alertFirstButtonReturn { self.applyPreferences(sheet.preferences) }
+            self.updateUI()
+            window.makeFirstResponder(self.viewMode == .reader ? self.reader.textView : self.textView)
+            self.drainPendingExternalURLs()
+        }
     }
 
     @objc func toggleSidebar(_ sender: Any?) {
@@ -781,7 +824,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         view.frame = editorHost.bounds
         view.autoresizingMask = [.width, .height]
         editorHost.addSubview(view)
-        document.setWritingLayout(writingLayout)
+        document.apply(preferences)
         attachEditorScrollObserver(for: document)
         window?.makeFirstResponder(viewMode == .reader ? reader.textView : textView)
         updateUI()
@@ -1011,6 +1054,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             .init(title: "Save As…", detail: "Create a new file and follow it in this tab", shortcut: "⇧⌘S", action: #selector(saveAsDocument(_:))),
             .init(title: "Reload from Disk", detail: "Reread the active file; confirm before discarding edits", shortcut: "", action: #selector(reloadDocument(_:))),
             .init(title: "Close Tab", detail: "Close the active tab with unsaved-edit protection", shortcut: "⌘W", action: #selector(closeDocument(_:))),
+            .init(title: "Writing Settings…", detail: "Font, size, column width and line spacing", shortcut: "⌘,", action: #selector(showWritingSettings(_:))),
             .init(title: writingLayout ? "Use Full-Width Layout" : "Use Writing Layout", detail: "Toggle centered prose and full-width monospaced source", shortcut: "", action: #selector(toggleWritingLayout(_:))),
             .init(title: sidebarVisible ? "Hide Sidebar" : "Show Sidebar", detail: "Toggle the workspace file explorer", shortcut: "⌥⌘S", action: #selector(toggleSidebar(_:))),
             .init(title: readerVisible ? "Hide Markdown Reader" : "Show Markdown Reader", detail: "Toggle rendered Markdown beside the source", shortcut: "⌘\\", action: #selector(toggleReader(_:))),
@@ -1119,6 +1163,7 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         case #selector(reloadDocument(_:)): return canStartOperation && session.file != nil
         case #selector(revealRecoveryFolder(_:)): return canStartOperation && session.recoveryDirectory != nil
         case #selector(cancelRead(_:)): return !transitionActive && readDocument?.session.isLoading == true
+        case #selector(showWritingSettings(_:)): return canStartOperation && active?.textView.hasMarkedText() != true
         case #selector(toggleWritingLayout(_:)):
             menuItem.state = writingLayout ? .on : .off
             return !transitionActive && active?.textView.hasMarkedText() != true
