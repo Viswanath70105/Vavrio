@@ -103,6 +103,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = editor; item.tag = action.rawValue; item.keyEquivalentModifierMask = modifiers
         }
         editItem.submenu = editMenu; menuBar.addItem(editItem)
+        let format = NSMenu(title: "Format")
+        for (title, key, flags, action) in [
+            ("Bold", "b", NSEvent.ModifierFlags.command, #selector(EditorWindowController.toggleBold(_:))),
+            ("Italic", "i", .command, #selector(EditorWindowController.toggleItalic(_:))),
+            ("Inline Code", "c", [.command, .option], #selector(EditorWindowController.toggleInlineCode(_:))),
+            ("Strikethrough", "x", [.command, .shift], #selector(EditorWindowController.toggleStrike(_:))),
+            ("Insert Link", "k", .command, #selector(EditorWindowController.insertMarkdownLink(_:)))
+        ] {
+            let item = format.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = flags
+            item.target = editor
+        }
+        let formatItem = NSMenuItem()
+        formatItem.submenu = format
+        menuBar.addItem(formatItem)
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         let sourceOnly = viewMenu.addItem(withTitle: "Source Only", action: #selector(EditorWindowController.showSourceOnly(_:)), keyEquivalent: "")

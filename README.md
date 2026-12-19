@@ -23,6 +23,13 @@ Create or open Markdown files in tabs, edit independently, and read common Markd
 - Vavrio → Writing Settings… (⌘,) previews the installed prose font, text size, writing width and line spacing. Apply saves these settings locally. Restore Defaults changes the preview until you apply it. Missing fonts fall back to the system font. Full-width Source stays monospaced, and the reader keeps separate styles for tables and code.
 - Toggle the sidebar with ⌥⌘S. The status bar shows whitespace-delimited source words (including standalone Markdown markers), estimated reading time at 200 words per minute, cursor line and UTF-16 column, and line ending. Counts above 8 KiB refresh after a 120 ms typing pause on a background worker. During that pause the previous count can remain visible.
 
+### Markdown editing
+
+- Use Format or the Command Palette for bold (⌘B), italic (⌘I), inline code (⌥⌘C), strikethrough (⇧⌘X) and links (⌘K). Wrap a single-line selection or insert paired markers at the caret. Select a label to fill in its link destination, or select an HTTP(S) URL to fill in its label.
+- Return continues basic unordered lists, numbered lists, task lists and quotes. The next task is unchecked. Return on an empty marker exits the item or removes one quote level. Continuations use the local line ending where available.
+- Tab and ⇧Tab indent or outdent a list line or selected lines by two spaces. Outdent also accepts a leading tab. Each Markdown command uses the native undo manager.
+- The helpers operate on one source selection. They leave fenced code, marked text during input composition and Reader alone. They recognize common line prefixes and simple delimiters, without full Markdown context or renumbering subsequent items.
+
 Switching tabs retains text, selection, scrolling and undo history. Closing a tab does not delete its file.
 The explorer omits hidden entries and symlinks. Folder changes leave existing tabs open.
 

@@ -475,6 +475,43 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         guard let source = notification.object as? NSTextView, source === active?.textView else { return }
         updateWritingStats()
     }
+    private var canFormat: Bool {
+        guard !transitionActive, viewMode != .reader, let view = active?.textView, view.isEditable,
+              !view.hasMarkedText(), view.selectedRanges.count == 1 else { return false }
+        if let responder = window?.firstResponder as? NSTextView { return responder === view }
+        return true
+    }
+
+    @discardableResult
+    private func performMarkdownEdit(_ action: MarkdownEdit.Action) -> Bool {
+        guard canFormat, let view = active?.textView,
+              let edit = MarkdownEdit.make(action, text: view.string, selection: view.selectedRange()) else { return false }
+        view.breakUndoCoalescing()
+        guard view.shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return true }
+        view.replaceCharacters(in: edit.range, with: edit.replacement)
+        view.setSelectedRange(edit.selection)
+        view.didChangeText()
+        view.breakUndoCoalescing()
+        view.scrollRangeToVisible(edit.selection)
+        return true
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard textView === active?.textView else { return false }
+        switch commandSelector {
+        case #selector(NSResponder.insertNewline(_:)): return performMarkdownEdit(.newLine)
+        case #selector(NSResponder.insertTab(_:)): return performMarkdownEdit(.indent)
+        case #selector(NSResponder.insertBacktab(_:)): return performMarkdownEdit(.outdent)
+        default: return false
+        }
+    }
+
+    @objc func toggleBold(_ sender: Any?) { performMarkdownEdit(.wrap("**")) }
+    @objc func toggleItalic(_ sender: Any?) { performMarkdownEdit(.wrap("*")) }
+    @objc func toggleInlineCode(_ sender: Any?) { performMarkdownEdit(.wrap("`")) }
+    @objc func toggleStrike(_ sender: Any?) { performMarkdownEdit(.wrap("~~")) }
+    @objc func insertMarkdownLink(_ sender: Any?) { performMarkdownEdit(.link) }
+
     func undoManager(for view: NSTextView) -> UndoManager? {
         documents.first { $0.textView === view }?.undoManager
     }
@@ -1054,6 +1091,11 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
             .init(title: "Save As…", detail: "Create a new file and follow it in this tab", shortcut: "⇧⌘S", action: #selector(saveAsDocument(_:))),
             .init(title: "Reload from Disk", detail: "Reread the active file; confirm before discarding edits", shortcut: "", action: #selector(reloadDocument(_:))),
             .init(title: "Close Tab", detail: "Close the active tab with unsaved-edit protection", shortcut: "⌘W", action: #selector(closeDocument(_:))),
+            .init(title: "Toggle Bold", detail: "Wrap text in double asterisks", shortcut: "⌘B", action: #selector(toggleBold(_:))),
+            .init(title: "Toggle Italic", detail: "Wrap text in asterisks", shortcut: "⌘I", action: #selector(toggleItalic(_:))),
+            .init(title: "Toggle Inline Code", detail: "Wrap text in backticks", shortcut: "⌥⌘C", action: #selector(toggleInlineCode(_:))),
+            .init(title: "Toggle Strikethrough", detail: "Wrap text in double tildes", shortcut: "⇧⌘X", action: #selector(toggleStrike(_:))),
+            .init(title: "Insert Link", detail: "Use selected text as a label or URL", shortcut: "⌘K", action: #selector(insertMarkdownLink(_:))),
             .init(title: "Writing Settings…", detail: "Font, size, column width and line spacing", shortcut: "⌘,", action: #selector(showWritingSettings(_:))),
             .init(title: writingLayout ? "Use Full-Width Layout" : "Use Writing Layout", detail: "Toggle centered prose and full-width monospaced source", shortcut: "", action: #selector(toggleWritingLayout(_:))),
             .init(title: sidebarVisible ? "Hide Sidebar" : "Show Sidebar", detail: "Toggle the workspace file explorer", shortcut: "⌥⌘S", action: #selector(toggleSidebar(_:))),
@@ -1163,6 +1205,8 @@ final class EditorWindowController: NSWindowController, NSMenuItemValidation, NS
         case #selector(reloadDocument(_:)): return canStartOperation && session.file != nil
         case #selector(revealRecoveryFolder(_:)): return canStartOperation && session.recoveryDirectory != nil
         case #selector(cancelRead(_:)): return !transitionActive && readDocument?.session.isLoading == true
+        case #selector(toggleBold(_:)), #selector(toggleItalic(_:)), #selector(toggleInlineCode(_:)),
+             #selector(toggleStrike(_:)), #selector(insertMarkdownLink(_:)): return canFormat
         case #selector(showWritingSettings(_:)): return canStartOperation && active?.textView.hasMarkedText() != true
         case #selector(toggleWritingLayout(_:)):
             menuItem.state = writingLayout ? .on : .off

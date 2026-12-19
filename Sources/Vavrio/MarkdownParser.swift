@@ -262,7 +262,7 @@ enum MarkdownParser {
         return (blocks, rawLines.count)
     }
 
-    private static func parseFenceOpen(_ line: String) -> (marker: Character, length: Int, language: String?)? {
+    static func parseFenceOpen(_ line: String) -> (marker: Character, length: Int, language: String?)? {
         guard let first = line.first, first == "`" || first == "~" else { return nil }
         let count = line.prefix { $0 == first }.count
         guard count >= 3 else { return nil }
@@ -272,7 +272,7 @@ enum MarkdownParser {
         return (first, count, lang?.isEmpty == true ? nil : lang)
     }
 
-    private static func isFenceClose(_ line: String, marker: Character, minLength: Int) -> Bool {
+    static func isFenceClose(_ line: String, marker: Character, minLength: Int) -> Bool {
         let count = line.prefix { $0 == marker }.count
         return count >= minLength && line.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty
     }
